@@ -14,6 +14,8 @@ css/style.css                  thème sombre (par défaut) et clair
 js/config.js                   URL et clé publique Supabase
 js/core.js                     outils partagés (client Supabase, affichage, chrono)
 js/app.js                      connexion, accueil, quiz du jour, archives, classements, profil, didacticiel, admin
+js/tower.js                    la Tour des défis
+js/install.js                  installation de l'application (PWA)
 js/modes.js                    modes de jeu (duel, survie, contre-la-montre, entraînement, vrai ou faux, juste nombre, chronologie)
 confidentialite.html           règles de confidentialité
 icon.svg                       icône
@@ -31,6 +33,7 @@ supabase/functions/fill-bank/index.ts       remplissage de la banque des modes
 - Le chrono est mesuré par le serveur : recharger la page ne le remet pas à zéro.
 - Un quiz compte « à l'heure » pendant 24 h après sa publication. Au-delà, c'est un rattrapage : il ne compte pas dans le classement du jour et compte à 50 % au classement général.
 - Classements : par quiz (matin, soir, défi), de la journée (matin + soir), de la semaine (du lundi au dimanche) et général.
+- Le didacticiel de première connexion est enregistré dans le compte (il ne réapparaît pas sur un autre appareil).
 - La série compte les jours consécutifs où le joueur a fait au moins un quiz à l'heure.
 
 ## Modes de jeu
@@ -44,6 +47,21 @@ supabase/functions/fill-bank/index.ts       remplissage de la banque des modes
 | Le juste nombre | 5 questions à réponse chiffrée | Jusqu'à 100 points selon l'écart |
 | Chronologie | 5 manches de 4 éléments à classer | 25 points par élément bien placé |
 | Entraînement | 10 questions sur un thème choisi | Hors classement |
+
+### La Tour des défis
+
+Une tour sans fin, renouvelée chaque mois (saison). Chaque étage est une question à choix multiple, **la même pour tous les joueurs** (table `tower_floors`, avec une question de secours par étage). La difficulté monte par tranches de 20 étages (5 niveaux), et le chrono passe de 20 à 15 secondes au-delà de l'étage 60.
+
+- 3 vies par ascension. Une erreur ou un temps écoulé coûte une vie, mais on continue à monter.
+- Paliers tous les 10 étages : l'ascension suivante repart du dernier palier franchi.
+- 4 jokers par ascension : 50:50, Public (réponses des joueurs passés par l'étage), Changer de question, Temps ×2.
+- Tous les 5 étages, un pouvoir au choix parmi trois : Second souffle (+1 vie), Bouclier, Sablier (+5 s par question), recharge d'un joker.
+- Ascensions illimitées. Classement de la saison en direct : étage le plus haut atteint.
+- Les étages sont générés à la demande par Gemini (`fill-bank`, type `tower`), avec de l'avance sur le joueur le plus haut.
+
+## Application installable
+
+Le site est une PWA (`manifest.webmanifest`, `sw.js`, `icons/`). Un bouton « Installer l'application » apparaît sur l'accueil et dans le profil : invite d'installation sur Android et ordinateur, mode d'emploi pour iPhone (Partager → Sur l'écran d'accueil). Pour un APK Android, il suffit de passer l'adresse du site dans PWABuilder (pwabuilder.com), qui génère un paquet installable.
 
 Les modes piochent dans une banque de questions (table `bank_questions`) remplie par Gemini toutes les heures jusqu'à 600 QCM, 300 vrai ou faux, 150 juste nombre et 100 chronologies. Les réponses restent côté serveur.
 

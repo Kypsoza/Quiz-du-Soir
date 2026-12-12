@@ -174,6 +174,7 @@ function viewLogin() {
       <div class="stack">
         <button class="btn btn-block google-btn" id="google">${googleIcon} Continuer avec Google</button>
         <p class="muted small" style="text-align:center">Il te faudra un code d'invitation pour ta première connexion.</p>
+        <p class="small" style="text-align:center"><a class="link" href="confidentialite.html">Règles de confidentialité</a></p>
       </div>
     </div>`);
   document.getElementById('google').addEventListener('click', async () => {
@@ -709,6 +710,7 @@ async function viewProfile(alive) {
         <a class="btn btn-block" href="#/didacticiel">Revoir le didacticiel</a>
         ${me.is_admin ? '<a class="btn btn-block" href="#/admin">Administration</a>' : ''}
         <button class="btn btn-ghost btn-block" id="out">Se déconnecter</button>
+        <p class="small" style="text-align:center"><a class="link" href="confidentialite.html">Règles de confidentialité</a></p>
       </div>
     </div>`, { tab: 'profil' });
   bindLogout();

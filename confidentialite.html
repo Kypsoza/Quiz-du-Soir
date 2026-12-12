@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Confidentialité · Quiz du Soir</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+  <script>try { if (localStorage.getItem('qds-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (e) {}</script>
+  <style>
+    .legal { padding: 32px 20px 60px; }
+    .legal h2 { margin-top: 30px; margin-bottom: 8px; }
+    .legal p, .legal li { color: var(--ink); }
+    .legal ul { padding-left: 20px; margin: 8px 0 0; }
+    .legal li + li { margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <main class="app legal">
+    <a class="back" href="./">‹ Quiz du Soir</a>
+    <h1>Règles de confidentialité</h1>
+    <p class="muted" style="margin-top:8px">Dernière mise à jour : 13 décembre 2026</p>
+
+    <h2>Qui sommes-nous</h2>
+    <p>Quiz du Soir est un quiz de culture générale privé, accessible sur invitation, réalisé et administré à titre personnel par Bastien (compte GitHub Kypsoza). Il n'a aucun but commercial et ne contient pas de publicité.</p>
+
+    <h2>Données collectées</h2>
+    <ul>
+      <li><b>Compte Google</b> : lors de la connexion, nous recevons ton adresse e-mail, ton nom et ta photo de profil Google. Ils servent uniquement à t'identifier. Ton nom et ta photo ne sont jamais affichés aux autres joueurs.</li>
+      <li><b>Pseudo</b> : le pseudo que tu choisis est le seul élément visible par les autres joueurs, dans les classements.</li>
+      <li><b>Parties</b> : tes réponses, tes temps de réponse et tes scores, pour calculer les classements et tes statistiques.</li>
+      <li><b>Signalements</b> : le texte que tu écris si tu signales une erreur dans une question.</li>
+    </ul>
+    <p style="margin-top:10px">Ton navigateur garde aussi quelques réglages (thème clair ou sombre, didacticiel déjà vu) et ta session de connexion. Il n'y a ni cookie publicitaire ni outil de mesure d'audience.</p>
+
+    <h2>Où sont stockées les données</h2>
+    <p>Les données sont hébergées par Supabase, dans un centre de données situé à Paris (Union européenne). Le site lui-même est servi par GitHub Pages. Les questions sont générées par l'API Gemini de Google : aucune donnée de joueur ne lui est transmise.</p>
+
+    <h2>Partage</h2>
+    <p>Tes données ne sont ni vendues ni partagées avec des tiers. Seul l'administrateur du site peut voir la liste des membres (pseudos et nombre de parties) et les signalements.</p>
+
+    <h2>Durée de conservation</h2>
+    <p>Les données sont conservées tant que ton compte existe. Si tu demandes sa suppression, ton compte, ton pseudo, tes parties et tes signalements sont effacés.</p>
+
+    <h2>Tes droits</h2>
+    <p>Tu peux à tout moment demander l'accès à tes données, leur correction ou leur suppression, en écrivant à l'administrateur qui t'a invité, ou en ouvrant une demande sur <a href="https://github.com/Kypsoza/Quiz-du-Soir/issues">la page GitHub du projet</a>. Tu peux aussi retirer l'accès du site à ton compte depuis les paramètres de sécurité de ton compte Google.</p>
+  </main>
+</body>
+</html>

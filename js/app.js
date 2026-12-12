@@ -1,120 +1,15 @@
 // =====================================================================
 // Quiz du Soir — application (HTML/CSS/JS sans framework)
+// Connexion, routeur, accueil, quiz du jour, archives, classements,
+// profil, didacticiel et administration. Les modes de jeu sont dans modes.js.
 // =====================================================================
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import { SUPABASE_URL, SUPABASE_KEY, QUESTION_SECONDS } from './config.js';
-
-const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { flowType: 'pkce', detectSessionInUrl: true, persistSession: true, autoRefreshToken: true },
-});
-
-const $view = document.getElementById('view');
-const $tabbar = document.getElementById('tabbar');
-const $toast = document.getElementById('toast');
-
-let me = null;
-let serverOffset = 0;              // décalage horloge serveur - horloge locale (ms)
-let routeToken = 0;
-let cleanups = [];
-
-// ---------------------------------------------------------------------
-// Utilitaires
-// ---------------------------------------------------------------------
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
-  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
-// Texte brut sans espaces insécables ni caractères invisibles (copie WhatsApp/Discord propre).
-const plain = (s) => String(s ?? '')
-  .replace(/[    ]/g, ' ')
-  .replace(/[​-‍⁠﻿]/g, '');
-
-const fmtNum = (n) => plain(Number(n || 0).toLocaleString('fr-FR'));
-const nowServer = () => Date.now() + serverOffset;
-const siteUrl = () => location.origin + location.pathname;
-
-function store(key, value) {
-  try {
-    if (value === undefined) return localStorage.getItem(key);
-    if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value);
-  } catch { return null; }
-}
-
-function parseDay(iso) { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); }
-const fmtDay = (iso, opts = { weekday: 'long', day: 'numeric', month: 'long' }) =>
-  plain(parseDay(iso).toLocaleDateString('fr-FR', opts));
-const fmtShort = (iso) => plain(parseDay(iso).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }));
-
-function parisToday() {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date(nowServer()));
-}
-function parisHour() {
-  return Number(new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: 'numeric', hour12: false })
-    .format(new Date(nowServer())));
-}
-
-function countdown(ms) {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
-  const p = (x) => String(x).padStart(2, '0');
-  return `${p(h)}:${p(m)}:${p(r)}`;
-}
-function durationText(ms) {
-  const min = Math.max(1, Math.round(ms / 60000));
-  if (min < 60) return `${min} min`;
-  const h = Math.floor(min / 60), m = min % 60;
-  return m ? `${h} h ${String(m).padStart(2, '0')}` : `${h} h`;
-}
-
-async function rpc(name, args = {}) {
-  const { data, error } = await sb.rpc(name, args);
-  if (error) throw new Error(error.message || 'Erreur serveur');
-  return data;
-}
-
-let toastTimer;
-function toast(msg) {
-  $toast.textContent = msg;
-  $toast.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $toast.classList.remove('show'), 2600);
-}
-
-async function copyText(text) {
-  const clean = plain(text);
-  try {
-    await navigator.clipboard.writeText(clean);
-  } catch {
-    const ta = document.createElement('textarea');
-    ta.value = clean; ta.style.position = 'fixed'; ta.style.opacity = '0';
-    document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
-  }
-  toast('Copié');
-}
-
-async function shareText(text) {
-  const clean = plain(text);
-  if (navigator.share) {
-    try { await navigator.share({ text: clean }); return; } catch (e) { if (e.name === 'AbortError') return; }
-  }
-  copyText(clean);
-}
-
-function onLeave(fn) { cleanups.push(fn); }
-function setTheme(t) {
-  document.documentElement.dataset.theme = t;
-  store('qds-theme', t);
-  document.querySelector('meta[name="theme-color"]').content = t === 'light' ? '#f4f2fc' : '#17142f';
-}
-
-const spinner = '<div class="boot"><div class="spinner" aria-label="Chargement"></div></div>';
-function render(html, { tab = null } = {}) {
-  $view.innerHTML = html;
-  $view.classList.toggle('no-tabs', !tab);
-  $tabbar.hidden = !tab;
-  $tabbar.querySelectorAll('a').forEach((a) => {
-    if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
-  });
-}
+import {
+  sb, $view, state, THEMES, SLOT, esc, plain, fmtNum, nowServer, siteUrl, store, parseDay, fmtDay,
+  fmtShort, parisToday, parisHour, countdown, durationText, rpc, toast, copyText, shareText, onLeave,
+  spinner, render, setTheme, timerHtml, runTimer,
+} from './core.js';
+import { viewModes, viewRun, viewDuelPicker, MODES, modeBoardHtml } from './modes.js';
+import { QUESTION_SECONDS } from './config.js';
 
 // ---------------------------------------------------------------------
 // Démarrage et authentification
@@ -122,7 +17,6 @@ function render(html, { tab = null } = {}) {
 async function boot() {
   const params = new URLSearchParams(location.search);
   if (params.get('invite')) store('qds-invite', params.get('invite').toUpperCase());
-
   const { data: { session } } = await sb.auth.getSession();
   if (location.search) history.replaceState(null, '', location.pathname + location.hash);
   if (!session) return viewLogin();
@@ -131,32 +25,32 @@ async function boot() {
 
 async function loadMe() {
   try {
-    me = await rpc('me');
+    state.me = await rpc('me');
   } catch (e) {
     render(`<div class="welcome"><p class="error">${esc(e.message)}</p>
       <button class="btn" id="out">Se déconnecter</button></div>`);
     return bindLogout();
   }
-  if (!me) {
+  if (!state.me) {
     render(`<div class="welcome"><p>Ton profil n'a pas pu être créé. Reconnecte-toi.</p>
       <button class="btn" id="out">Se déconnecter</button></div>`);
     return bindLogout();
   }
-  if (!me.is_member || !me.pseudo) return viewOnboarding();
+  if (!state.me.is_member || !state.me.pseudo) return viewOnboarding();
   route();
 }
 
 function bindLogout() {
   document.getElementById('out')?.addEventListener('click', async () => {
     await sb.auth.signOut();
-    me = null;
+    state.me = null;
     location.hash = '#/';
     viewLogin();
   });
 }
 
 sb.auth.onAuthStateChange((event) => {
-  if (event === 'SIGNED_OUT') { me = null; viewLogin(); }
+  if (event === 'SIGNED_OUT') { state.me = null; viewLogin(); }
 });
 
 const googleIcon = `<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>`;
@@ -168,7 +62,7 @@ function viewLogin() {
         <div class="stars"></div>
         <div class="sky-content">
           <h1 class="sky-title">Quiz du Soir</h1>
-          <p>Dix questions de culture générale, chaque soir à 19h. Sur invitation, entre amis.</p>
+          <p>Deux quiz de culture générale par jour, à 9h et à 19h, et des modes de jeu à défier entre amis. Sur invitation.</p>
         </div>
       </section>
       <div class="stack">
@@ -178,16 +72,13 @@ function viewLogin() {
       </div>
     </div>`);
   document.getElementById('google').addEventListener('click', async () => {
-    const { error } = await sb.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: siteUrl() },
-    });
+    const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: siteUrl() } });
     if (error) toast(error.message);
   });
 }
 
 function viewOnboarding() {
-  const needCode = !me.is_member;
+  const needCode = !state.me.is_member;
   const savedCode = store('qds-invite') || '';
   render(`
     <div class="welcome">
@@ -215,7 +106,7 @@ function viewOnboarding() {
     btn.disabled = true;
     const fd = new FormData(form);
     try {
-      me = needCode
+      state.me = needCode
         ? await rpc('join_with_invite', { p_code: fd.get('code'), p_pseudo: fd.get('pseudo') })
         : await rpc('set_pseudo', { p_pseudo: fd.get('pseudo') });
       store('qds-invite', null);
@@ -237,26 +128,30 @@ const routes = [
   [/^#\/correction\/(\d+)$/, viewReview, 'archives'],
   [/^#\/archives$/, viewArchives, 'archives'],
   [/^#\/classement$/, viewBoard, 'classement'],
+  [/^#\/modes$/, viewModes, 'modes'],
+  [/^#\/duel$/, viewDuelPicker, 'modes'],
+  [/^#\/jeu\/([a-z_]+)(?:\/(.+))?$/, viewRun, null],
   [/^#\/profil$/, viewProfile, 'profil'],
   [/^#\/admin$/, viewAdmin, 'profil'],
   [/^#\/didacticiel$/, viewTutorial, null],
 ];
 
-async function route() {
-  cleanups.forEach((f) => { try { f(); } catch { /* rien */ } });
-  cleanups = [];
+export async function route() {
+  state.cleanups.forEach((f) => { try { f(); } catch { /* rien */ } });
+  state.cleanups = [];
+  const me = state.me;
   if (!me || !me.is_member || !me.pseudo) return;
-  const token = ++routeToken;
-  const alive = () => token === routeToken;
-  const tutoKey = `qds-tuto-${me.id}`;
+  const tutoKey = `qds-tuto2-${me.id}`;
   if (!store(tutoKey) && location.hash !== '#/didacticiel') {
     store(tutoKey, 'pending');
     location.replace('#/didacticiel');
     return;
   }
+  const token = ++state.routeToken;
+  const alive = () => token === state.routeToken;
   const hash = location.hash || '#/';
   const match = routes.find(([re]) => re.test(hash)) || routes[0];
-  const args = hash.match(match[0])?.slice(1) ?? [];
+  const args = (hash.match(match[0])?.slice(1) ?? []).map((a) => (a === undefined ? a : decodeURIComponent(a)));
   render(spinner, { tab: match[2] });
   try {
     await match[1](alive, ...args);
@@ -272,68 +167,91 @@ window.addEventListener('hashchange', route);
 // ---------------------------------------------------------------------
 // Accueil
 // ---------------------------------------------------------------------
+function quizStatus(q) {
+  const a = q?.attempt;
+  if (!q) return null;
+  if (a?.finished) return { cls: a.is_late ? 'late' : 'done', label: `${a.correct}/${q.total}`, href: `#/correction/${q.id}`, pts: a.score };
+  if (a) return { cls: 'todo', label: 'En cours', href: `#/jouer/${q.id}` };
+  const onTime = new Date(q.on_time_until).getTime() > nowServer();
+  return { cls: onTime ? 'todo' : '', label: onTime ? 'À jouer' : 'À rattraper', href: `#/jouer/${q.id}` };
+}
+
 async function viewHome(alive) {
-  const [list, stats, board] = await Promise.all([
-    rpc('list_quizzes'), rpc('my_stats'), rpc('leaderboard', { p_period: 'day' }).catch(() => null),
+  const [list, stats, board, modes] = await Promise.all([
+    rpc('list_quizzes'), rpc('my_stats'),
+    rpc('leaderboard', { p_period: 'day' }).catch(() => null),
+    rpc('my_modes').catch(() => null),
   ]);
   if (!alive()) return;
-  serverOffset = new Date(list.now).getTime() - Date.now();
-
-  const latest = list.quizzes[0];
-  const latestOpen = latest && new Date(latest.on_time_until).getTime() > nowServer();
-  const att = latest?.attempt;
+  state.serverOffset = new Date(list.now).getTime() - Date.now();
+  const me = state.me;
+  const today = list.today;
   const nextAt = new Date(list.next_publish).getTime();
-  const isToday = latest && latest.date === parisToday();
-  const toCatchUp = list.quizzes.filter((q) => !q.attempt?.finished && q !== (latestOpen ? latest : null)).length;
+  const isSunday = parseDay(today).getDay() === 0;
+
+  const open = list.quizzes.filter((q) => new Date(q.on_time_until).getTime() > nowServer() && !q.attempt?.finished);
+  const heroQuiz = open[0];
 
   let hero;
-  if (latestOpen && !att?.finished) {
+  if (heroQuiz) {
+    const s = SLOT[heroQuiz.slot];
+    const sub = heroQuiz.slot === 'defi'
+      ? '20 questions difficiles, points doublés. Il compte pour le classement jusqu\'à demain 10h.'
+      : heroQuiz.date === today
+        ? `${heroQuiz.total} questions, 20 secondes chacune. Plus tu réponds vite, plus tu marques de points.`
+        : `Celui d'hier compte encore pour le classement jusqu'à ${s.hour}.`;
     hero = `
       <section class="sky night">
         <div class="stars"></div>
         <div class="sky-content">
-          <h1 class="sky-title">${att ? 'Ta partie t\'attend' : 'Le quiz est ouvert'}</h1>
-          <p>${isToday
-            ? '10 questions, 20 secondes chacune. Plus tu réponds vite, plus tu marques de points.'
-            : `Le quiz d'hier soir compte encore pour le classement jusqu'à 19h.`}</p>
-          <a class="btn btn-lamp btn-block" href="#/jouer/${latest.id}">${att ? 'Reprendre' : 'Jouer'}</a>
-        </div>
-      </section>`;
-  } else if (latestOpen && att?.finished) {
-    hero = `
-      <section class="sky night">
-        <div class="stars"></div>
-        <div class="sky-content">
-          <div class="clock">${fmtNum(att.score)}</div>
-          <p>points ce soir, ${att.correct}/10 bonnes réponses. Prochain quiz dans <b id="next-in">${durationText(nextAt - nowServer())}</b>.</p>
-          <div class="row wrap">
-            <a class="btn btn-lamp" href="#/correction/${latest.id}">Voir la correction</a>
-            <button class="btn btn-ghost" id="share">Partager</button>
-          </div>
+          <p style="margin:0 0 6px">${esc(s.name)}${heroQuiz.date === today ? '' : " d'hier"}</p>
+          <h1 class="sky-title">${heroQuiz.attempt ? 'Ta partie t\'attend' : 'C\'est ouvert'}</h1>
+          <p>${sub}</p>
+          <a class="btn btn-lamp btn-block" href="#/jouer/${heroQuiz.id}">${heroQuiz.attempt ? 'Reprendre' : 'Jouer'}</a>
         </div>
       </section>`;
   } else {
     hero = `
       <section class="sky" id="sky">
         <div class="sky-content">
-          <p style="margin:0 0 6px">Prochain quiz dans</p>
+          <p style="margin:0 0 6px">${esc(SLOT[list.next_slot]?.name ?? 'Prochain quiz')} dans</p>
           <div class="clock" id="clock">${countdown(nextAt - nowServer())}</div>
-          <p>Rendez-vous à 19h pour 10 nouvelles questions.</p>
+          <p>En attendant, entraîne-toi dans les modes de jeu.</p>
+          <a class="btn btn-ghost" href="#/modes">Voir les modes</a>
         </div>
       </section>`;
   }
 
+  // Les quiz de la journée
+  const slots = isSunday ? ['matin', 'defi', 'soir'] : ['matin', 'soir'];
+  const dayRows = slots.map((slot) => {
+    const q = list.quizzes.find((x) => x.date === today && x.slot === slot);
+    const st = quizStatus(q);
+    const right = st
+      ? `<span class="chip ${st.cls}">${esc(st.label)}</span>${st.pts != null ? `<span class="pts">${fmtNum(st.pts)}</span>` : ''}`
+      : `<span class="chip">à ${SLOT[slot].hour}</span>`;
+    const inner = `<span class="slot-dot slot-${slot}" aria-hidden="true"></span>
+      <span class="who">${esc(SLOT[slot].name)}${q ? `<br><span class="muted small">${q.players} joueur${q.players > 1 ? 's' : ''}</span>` : ''}</span>${right}`;
+    return st ? `<li><a class="item" href="${st.href}">${inner}</a></li>` : `<li>${inner}</li>`;
+  }).join('');
+
+  const duelsToPlay = (modes?.duels ?? []).filter((d) => !d.me);
+  const toCatchUp = list.quizzes.filter((q) => !q.attempt?.finished && new Date(q.on_time_until).getTime() <= nowServer()).length;
   const top = (board?.rows ?? []).slice(0, 5);
+
   render(`
     <div class="stack-lg">
-      <div class="page-head">
-        <div>
-          <h1>${parisHour() < 18 ? 'Bonjour' : 'Bonsoir'} ${esc(me.pseudo)}</h1>
-        </div>
-      </div>
+      <div class="page-head"><div><h1>${parisHour() < 18 ? 'Bonjour' : 'Bonsoir'} ${esc(me.pseudo)}</h1></div></div>
       ${hero}
+      <section class="stack">
+        <h2>Aujourd'hui</h2>
+        <ul class="list panel panel-tight">${dayRows}</ul>
+      </section>
+      ${duelsToPlay.map((d) => `<a class="panel row between duel-call" href="#/jeu/duel/${d.id}" style="text-decoration:none">
+          <span><b>${esc(d.other)} te défie en duel</b><br><span class="muted small">10 questions, mêmes règles que le quiz du jour.</span></span>
+          <span class="chip todo">Relever</span></a>`).join('')}
       <div class="stats">
-        <div class="stat hot"><b>${stats.streak}</b><span>soirs d'affilée</span></div>
+        <div class="stat hot"><b>${stats.streak}</b><span>jours d'affilée</span></div>
         <div class="stat"><b>${stats.best_streak}</b><span>meilleure série</span></div>
         <div class="stat"><b>${stats.played}</b><span>quiz joués</span></div>
       </div>
@@ -342,28 +260,20 @@ async function viewHome(alive) {
           <span class="chip todo">Voir</span></a>` : ''}
       <section class="stack">
         <div class="row between">
-          <h2>${board?.date ? `Classement du ${fmtDay(board.date, { day: 'numeric', month: 'long' })}` : 'Classement du soir'}</h2>
+          <h2>${board?.date ? `Journée du ${fmtDay(board.date, { day: 'numeric', month: 'long' })}` : 'Classement de la journée'}</h2>
           <a class="link" href="#/classement">Tout voir</a>
         </div>
-        ${top.length ? `<ol class="list panel panel-tight">${top.map(rowHtml).join('')}</ol>`
-          : `<div class="panel empty">Personne n'a encore terminé ce quiz.</div>`}
+        ${top.length ? `<ol class="list panel panel-tight">${top.map((r) => rowHtml(r)).join('')}</ol>`
+          : `<div class="panel empty">Personne n'a encore joué aujourd'hui.</div>`}
       </section>
     </div>`, { tab: 'home' });
 
-  document.getElementById('share')?.addEventListener('click', async () => {
-    const review = await rpc('attempt_review', { p_quiz_id: latest.id });
-    shareText(shareMessage(review));
-  });
-
-  // Compte à rebours + soleil qui descend vers l'horizon.
   const sky = document.getElementById('sky');
   const clock = document.getElementById('clock');
-  const nextIn = document.getElementById('next-in');
   const tick = () => {
     const left = nextAt - nowServer();
     if (left <= 0) { route(); return; }
     if (clock) clock.textContent = countdown(left);
-    if (nextIn) nextIn.textContent = durationText(left);
     if (sky) sky.style.setProperty('--sun', String(1 - Math.min(left, 8 * 3600e3) / (8 * 3600e3)));
   };
   tick();
@@ -371,26 +281,28 @@ async function viewHome(alive) {
   onLeave(() => clearInterval(iv));
 }
 
-function rowHtml(r) {
+export function rowHtml(r, { detail = 'auto' } = {}) {
   const rk = r.rank <= 3 ? ` r${r.rank}` : '';
+  const sub = detail === 'none' ? ''
+    : r.total ? `<span class="muted small">${r.correct}/${r.total}</span>`
+      : r.played > 1 ? `<span class="muted small">${r.played} parties</span>` : '';
   return `<li class="${r.is_me ? 'me' : ''}">
     <span class="rank${rk}">${r.rank}</span>
     <span class="who">${esc(r.pseudo)}${r.is_me ? ' <span class="muted small">(toi)</span>' : ''}</span>
-    ${r.played > 1 ? `<span class="muted small">${r.played} quiz</span>` : `<span class="muted small">${r.correct}/10</span>`}
-    <span class="pts">${fmtNum(r.score)}</span>
+    ${sub}<span class="pts">${fmtNum(r.score)}</span>
   </li>`;
 }
 
 function shareMessage(review) {
   const grid = review.questions.map((q) => (q.is_correct ? '🟩' : '🟥')).join('');
   const late = review.is_late ? ' (rattrapage)' : '';
-  return `Quiz du Soir du ${fmtShort(review.date)}${late}\n` +
+  return `${SLOT[review.slot]?.name ?? 'Quiz du Soir'} du ${fmtShort(review.date)}${late}\n` +
     `${review.correct}/${review.questions.length} bonnes réponses, ${fmtNum(review.score)} points\n` +
     `${grid}\n${siteUrl()}`;
 }
 
 // ---------------------------------------------------------------------
-// Jeu
+// Quiz du jour
 // ---------------------------------------------------------------------
 async function viewPlay(alive, quizId) {
   const st = await rpc('start_attempt', { p_quiz_id: Number(quizId) });
@@ -399,13 +311,9 @@ async function viewPlay(alive, quizId) {
 
   const marks = Array.from({ length: st.total }, (_, i) => (i < st.answered ? 'done' : ''));
   let score = st.score;
-  let raf = 0;
-  onLeave(() => cancelAnimationFrame(raf));
   let keyHandler = null;
   onLeave(() => keyHandler && document.removeEventListener('keydown', keyHandler));
-
-  const progressHtml = (current) => marks.map((m, i) =>
-    `<i class="${m || (i === current ? 'now' : '')}"></i>`).join('');
+  const progressHtml = (current) => marks.map((m, i) => `<i class="${m || (i === current ? 'now' : '')}"></i>`).join('');
 
   async function next() {
     const q = await rpc('next_question', { p_attempt_id: st.attempt_id });
@@ -416,60 +324,36 @@ async function viewPlay(alive, quizId) {
 
   function showQuestion(q) {
     const idx = q.position - 1;
-    const R = 22, C = 2 * Math.PI * R;
     render(`
       <div class="play-top">
         <a class="link" href="#/" aria-label="Quitter le quiz">Quitter</a>
         <div class="progress" aria-hidden="true">${progressHtml(idx)}</div>
         <span class="score-pill" aria-label="Score">${fmtNum(score)} pts</span>
       </div>
+      ${st.slot === 'defi' ? '<p class="late-note" style="margin:-6px 0 14px">Grand défi du dimanche : points doublés.</p>' : ''}
       ${st.is_late ? '<p class="late-note" style="margin:-6px 0 14px">Rattrapage : ce quiz ne compte pas pour le classement du jour, et à 50 % au classement général.</p>' : ''}
       <article class="q-card">
         <div class="q-head">
           <span class="q-theme">${esc(q.theme)} · ${q.position}/${q.total}</span>
-          <div class="timer" id="timer" role="timer" aria-label="Temps restant">
-            <svg viewBox="0 0 52 52"><circle class="track" cx="26" cy="26" r="${R}"/>
-              <circle class="bar" id="bar" cx="26" cy="26" r="${R}" stroke-dasharray="${C}" stroke-dashoffset="0"/></svg>
-            <b id="secs">${QUESTION_SECONDS}</b>
-          </div>
+          ${timerHtml(QUESTION_SECONDS)}
         </div>
         <h2 class="q-text">${esc(q.prompt)}</h2>
         <div class="choices" id="choices">
           ${q.choices.map((c, i) => `<button class="choice" data-i="${i}">
             <span class="key">${'ABCD'[i]}</span><span>${esc(c)}</span></button>`).join('')}
         </div>
-        <p class="late-note" id="overtime" hidden>Temps écoulé : une bonne réponse rapporte encore 100 points, sans bonus.</p>
+        <p class="late-note" id="overtime" hidden>Temps écoulé : une bonne réponse rapporte encore ${st.slot === 'defi' ? 200 : 100} points, sans bonus.</p>
         <div id="verdict"></div>
       </article>`);
 
-    const timer = document.getElementById('timer');
-    const bar = document.getElementById('bar');
-    const secs = document.getElementById('secs');
-    const t0 = performance.now() - q.elapsed_ms;
-    let over = false;
-    const frame = () => {
-      const left = QUESTION_SECONDS - (performance.now() - t0) / 1000;
-      if (left <= 0) {
-        over = true;
-        bar.style.strokeDashoffset = String(C);
-        timer.classList.add('over');
-        secs.textContent = '0';
-        document.getElementById('overtime').hidden = false;
-        return;
-      }
-      bar.style.strokeDashoffset = String(C * (1 - left / QUESTION_SECONDS));
-      secs.textContent = String(Math.ceil(left));
-      timer.classList.toggle('low', left <= 5);
-      raf = requestAnimationFrame(frame);
-    };
-    raf = requestAnimationFrame(frame);
-
+    const stopTimer = runTimer(document.getElementById('timer'), QUESTION_SECONDS, q.elapsed_ms, () => {
+      document.getElementById('overtime').hidden = false;
+    });
     const buttons = [...document.querySelectorAll('.choice')];
     let sent = false;
     const pick = async (i) => {
       if (sent) return;
       sent = true;
-      cancelAnimationFrame(raf);
       buttons.forEach((b) => { b.disabled = true; });
       buttons[i].classList.add('picked');
       let r;
@@ -481,9 +365,9 @@ async function viewPlay(alive, quizId) {
         sent = false;
         buttons.forEach((b) => { b.disabled = false; });
         buttons[i].classList.remove('picked');
-        if (!over) raf = requestAnimationFrame(frame);
         return;
       }
+      stopTimer();
       if (!alive()) return;
       document.removeEventListener('keydown', keyHandler);
       score = r.score;
@@ -499,7 +383,7 @@ async function viewPlay(alive, quizId) {
       document.getElementById('verdict').innerHTML = `
         <div class="verdict ${r.correct ? 'ok' : 'ko'}">
           <h3>${r.correct ? 'Bonne réponse' : 'Raté'} <span class="pts">+${pts}</span></h3>
-          ${r.correct ? `<p class="muted small">100 points${r.bonus ? ` + ${r.bonus} de bonus rapidité` : ''}, en ${String(r.elapsed).replace('.', ',')} s</p>` : ''}
+          ${r.correct ? `<p class="muted small">${r.base} points${r.bonus ? ` + ${r.bonus} de bonus rapidité` : ''}, en ${String(r.elapsed).replace('.', ',')} s</p>` : ''}
           <p>${esc(r.explanation)}</p>
           <div class="row between" style="margin-top:14px">
             <button class="link" id="report">Signaler une erreur</button>
@@ -517,6 +401,7 @@ async function viewPlay(alive, quizId) {
       bindReport(q.question_id);
     };
     buttons.forEach((b, i) => b.addEventListener('click', () => pick(i)));
+    if (keyHandler) document.removeEventListener('keydown', keyHandler);
     keyHandler = (e) => {
       const i = { 1: 0, 2: 1, 3: 2, 4: 3, a: 0, b: 1, c: 2, d: 3 }[e.key.toLowerCase()];
       if (i !== undefined && !e.target.closest('input, textarea')) pick(i);
@@ -528,12 +413,13 @@ async function viewPlay(alive, quizId) {
     const review = await rpc('attempt_review', { p_quiz_id: Number(quizId) });
     if (!alive()) return;
     const total = review.questions.length;
-    const msg = review.correct === total ? 'Sans faute !' : review.correct >= 8 ? 'Très belle soirée.'
-      : review.correct >= 5 ? 'Pas mal du tout.' : 'Demain sera meilleur.';
+    const ratio = review.correct / total;
+    const msg = review.correct === total ? 'Sans faute !' : ratio >= 0.8 ? 'Très belle partie.'
+      : ratio >= 0.5 ? 'Pas mal du tout.' : 'La prochaine sera meilleure.';
     render(`
       <div class="result stack-lg" style="padding-top:20px">
         <div class="stack">
-          <p class="muted">${esc(fmtDay(review.date))}</p>
+          <p class="muted">${esc(SLOT[review.slot]?.name ?? '')}, ${esc(fmtDay(review.date))}</p>
           <div class="big">${fmtNum(review.score)}</div>
           <p><b>points</b>, ${review.correct}/${total} bonnes réponses. ${msg}</p>
           <div class="grid-emoji" aria-hidden="true">${review.questions.map((q) => (q.is_correct ? '🟩' : '🟥')).join('')}</div>
@@ -577,7 +463,7 @@ async function viewReview(alive, quizId) {
     <div class="page-head">
       <div>
         <h1>Correction</h1>
-        <p class="muted">${esc(fmtDay(review.date))}${review.score != null ? `, ${fmtNum(review.score)} points, ${review.correct}/${review.questions.length}` : ''}</p>
+        <p class="muted">${esc(SLOT[review.slot]?.name ?? '')}, ${esc(fmtDay(review.date))}${review.score != null ? `. ${fmtNum(review.score)} points, ${review.correct}/${review.questions.length}` : ''}</p>
       </div>
       ${review.score != null ? '<button class="btn btn-sm" id="share">Partager</button>' : ''}
     </div>
@@ -598,7 +484,7 @@ async function viewReview(alive, quizId) {
 async function viewArchives(alive) {
   const list = await rpc('list_quizzes');
   if (!alive()) return;
-  serverOffset = new Date(list.now).getTime() - Date.now();
+  state.serverOffset = new Date(list.now).getTime() - Date.now();
   const months = new Map();
   for (const q of list.quizzes) {
     const k = q.date.slice(0, 7);
@@ -606,61 +492,91 @@ async function viewArchives(alive) {
     months.get(k).push(q);
   }
   const item = (q) => {
-    const a = q.attempt;
-    const onTime = new Date(q.on_time_until).getTime() > nowServer();
-    let chip, href = `#/jouer/${q.id}`;
-    if (a?.finished) {
-      chip = `<span class="chip ${a.is_late ? 'late' : 'done'}">${a.is_late ? 'Rattrapé ' : ''}${a.correct}/10</span>
-              <span class="pts">${fmtNum(a.score)}</span>`;
-      href = `#/correction/${q.id}`;
-    } else if (a) chip = '<span class="chip todo">En cours</span>';
-    else chip = `<span class="chip ${onTime ? 'todo' : ''}">${onTime ? 'À jouer' : 'À rattraper'}</span>`;
+    const st = quizStatus(q);
     const d = parseDay(q.date);
-    return `<li><a class="item" href="${href}">
+    return `<li><a class="item" href="${st.href}">
       <span class="day-num"><b>${d.getDate()}</b><span>${plain(d.toLocaleDateString('fr-FR', { weekday: 'short' }))}</span></span>
-      <span class="who">${q.players} joueur${q.players > 1 ? 's' : ''}</span>
-      ${chip}</a></li>`;
+      <span class="who"><span class="slot-dot slot-${q.slot}" aria-hidden="true"></span>${esc(SLOT[q.slot].short)}
+        <br><span class="muted small">${q.players} joueur${q.players > 1 ? 's' : ''}</span></span>
+      <span class="chip ${st.cls}">${st.cls === 'late' ? 'Rattrapé ' : ''}${esc(st.label)}</span>
+      ${st.pts != null ? `<span class="pts">${fmtNum(st.pts)}</span>` : ''}</a></li>`;
   };
   render(`
     <div class="page-head"><div><h1>Archives</h1>
-      <p class="muted">Rejoue les soirs que tu as manqués. Un rattrapage rapporte la moitié des points au classement général, et rien au classement du jour.</p></div></div>
+      <p class="muted">Rejoue les quiz que tu as manqués. Un rattrapage rapporte la moitié des points au classement général, et rien au classement du jour.</p></div></div>
     ${list.quizzes.length ? [...months].map(([k, qs]) => `
       <h2 class="month">${esc(plain(parseDay(k + '-01').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })))}</h2>
       <ul class="list panel panel-tight">${qs.map(item).join('')}</ul>`).join('')
-      : '<div class="panel empty">Le premier quiz arrive ce soir à 19h.</div>'}`, { tab: 'archives' });
+      : '<div class="panel empty">Le premier quiz arrive bientôt.</div>'}`, { tab: 'archives' });
 }
 
 // ---------------------------------------------------------------------
 // Classement
 // ---------------------------------------------------------------------
+const BOARD_MODES = ['survie', 'clm', 'vf', 'juste_nombre', 'chrono'];
+
 async function viewBoard(alive) {
+  let family = store('qds-board-family') || 'quiz';
   let period = store('qds-board') || 'day';
+  let mode = store('qds-board-mode') || 'survie';
+  let mperiod = store('qds-board-mperiod') || 'week';
+
   render(`
     <div class="page-head"><div><h1>Classement</h1></div></div>
-    <div class="tabs" role="tablist">
-      <button role="tab" data-p="day">Ce soir</button>
-      <button role="tab" data-p="week">Semaine</button>
-      <button role="tab" data-p="all">Général</button>
+    <div class="seg seg-wide" role="group" aria-label="Type de classement">
+      <button data-f="quiz">Quiz du jour</button><button data-f="modes">Modes de jeu</button>
     </div>
+    <div id="board-ctrl" style="margin-top:14px"></div>
     <p class="muted small" id="board-sub" style="margin:0 0 12px"></p>
     <div id="board">${spinner}</div>`, { tab: 'classement' });
-  const tabs = [...document.querySelectorAll('.tabs button')];
-  const load = async () => {
-    tabs.forEach((t) => t.setAttribute('aria-selected', String(t.dataset.p === period)));
-    document.getElementById('board').innerHTML = spinner;
-    const b = await rpc('leaderboard', { p_period: period });
-    if (!alive()) return;
-    const sub = period === 'day'
-      ? (b.date ? `Quiz du ${fmtDay(b.date)}. Seules les parties jouées dans les 24 h comptent.` : '')
-      : period === 'week'
-        ? `Du ${fmtDay(b.start, { weekday: 'long', day: 'numeric' })} au ${fmtDay(b.end, { weekday: 'long', day: 'numeric', month: 'long' })}.`
-        : 'Tous les quiz depuis le début. Les rattrapages comptent pour moitié.';
-    document.getElementById('board-sub').textContent = sub;
-    document.getElementById('board').innerHTML = b.rows.length
-      ? `<ol class="list panel panel-tight">${b.rows.map(rowHtml).join('')}</ol>`
-      : `<div class="panel empty stack"><p>Personne n'est encore classé ici.</p><a class="btn btn-lamp" href="#/">Jouer</a></div>`;
+
+  const ctrl = document.getElementById('board-ctrl');
+  const famBtns = [...document.querySelectorAll('[data-f]')];
+
+  const drawCtrl = () => {
+    famBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.f === family)));
+    if (family === 'quiz') {
+      const tabs = [['matin', 'Matin'], ['soir', 'Soir'], ['day', 'Journée'], ['defi', 'Défi'], ['week', 'Semaine'], ['all', 'Général']];
+      ctrl.innerHTML = `<div class="tabs tabs-scroll" role="tablist">${tabs.map(([k, l]) =>
+        `<button role="tab" data-p="${k}" aria-selected="${k === period}">${l}</button>`).join('')}</div>`;
+    } else {
+      ctrl.innerHTML = `<div class="chips" role="group" aria-label="Mode">${BOARD_MODES.map((m) =>
+        `<button class="chip-btn" data-m="${m}" aria-pressed="${m === mode}">${esc(MODES[m].name)}</button>`).join('')}</div>
+        <div class="tabs" role="tablist" style="margin-top:10px">
+          <button role="tab" data-mp="week" aria-selected="${mperiod === 'week'}">Semaine</button>
+          <button role="tab" data-mp="all" aria-selected="${mperiod === 'all'}">Record absolu</button></div>`;
+    }
+    ctrl.querySelectorAll('[data-p]').forEach((b) => b.addEventListener('click', () => { period = b.dataset.p; store('qds-board', period); load(); }));
+    ctrl.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => { mode = b.dataset.m; store('qds-board-mode', mode); load(); }));
+    ctrl.querySelectorAll('[data-mp]').forEach((b) => b.addEventListener('click', () => { mperiod = b.dataset.mp; store('qds-board-mperiod', mperiod); load(); }));
   };
-  tabs.forEach((t) => t.addEventListener('click', () => { period = t.dataset.p; store('qds-board', period); load().catch((e) => toast(e.message)); }));
+
+  const load = async () => {
+    drawCtrl();
+    const box = document.getElementById('board');
+    const sub = document.getElementById('board-sub');
+    box.innerHTML = spinner;
+    try {
+      if (family === 'quiz') {
+        const isSlot = ['matin', 'soir', 'defi'].includes(period);
+        const b = await rpc('leaderboard', isSlot ? { p_period: 'quiz', p_slot: period } : { p_period: period });
+        if (!alive()) return;
+        sub.textContent = isSlot
+          ? (b.date ? `${SLOT[b.slot].name} du ${fmtDay(b.date)}. Seules les parties jouées dans les 24 h comptent.` : `Pas encore de ${SLOT[period].name.toLowerCase()}.`)
+          : period === 'day' ? (b.date ? `Matin et soir du ${fmtDay(b.date)} additionnés.` : '')
+            : period === 'week' ? `Du ${fmtDay(b.start, { weekday: 'long', day: 'numeric' })} au ${fmtDay(b.end, { weekday: 'long', day: 'numeric', month: 'long' })}, défi compris.`
+              : 'Tous les quiz depuis le début. Les rattrapages comptent pour moitié.';
+        box.innerHTML = b.rows.length ? `<ol class="list panel panel-tight">${b.rows.map((r) => rowHtml(r)).join('')}</ol>`
+          : `<div class="panel empty stack"><p>Personne n'est encore classé ici.</p><a class="btn btn-lamp" href="#/">Jouer</a></div>`;
+      } else {
+        const b = await rpc('mode_board', { p_mode: mode, p_period: mperiod });
+        if (!alive()) return;
+        sub.textContent = `${MODES[mode].name} : meilleure partie de chacun ${mperiod === 'week' ? 'cette semaine' : 'depuis le début'} (${MODES[mode].unit}).`;
+        box.innerHTML = modeBoardHtml(b.rows, mode);
+      }
+    } catch (e) { box.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+  };
+  famBtns.forEach((b) => b.addEventListener('click', () => { family = b.dataset.f; store('qds-board-family', family); load(); }));
   await load();
 }
 
@@ -670,6 +586,7 @@ async function viewBoard(alive) {
 async function viewProfile(alive) {
   const s = await rpc('my_stats');
   if (!alive()) return;
+  const me = state.me;
   const acc = s.answers ? Math.round((100 * s.correct) / s.answers) : 0;
   const theme = document.documentElement.dataset.theme;
   render(`
@@ -714,29 +631,28 @@ async function viewProfile(alive) {
       </div>
     </div>`, { tab: 'profil' });
   bindLogout();
-  document.querySelectorAll('.seg button').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('.seg button[data-t]').forEach((b) => b.addEventListener('click', () => {
     setTheme(b.dataset.t);
-    document.querySelectorAll('.seg button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    document.querySelectorAll('.seg button[data-t]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
   }));
   document.getElementById('pseudo').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      me = await rpc('set_pseudo', { p_pseudo: e.target.pseudo.value });
-      document.querySelector('h1').textContent = me.pseudo;
+      state.me = await rpc('set_pseudo', { p_pseudo: e.target.pseudo.value });
+      document.querySelector('h1').textContent = state.me.pseudo;
       toast('Pseudo enregistré');
     } catch (err) { toast(err.message); }
   });
 }
-
 
 // ---------------------------------------------------------------------
 // Didacticiel (affiché à la première connexion, puis depuis le profil)
 // ---------------------------------------------------------------------
 const TUTO = [
   {
-    title: 'Un quiz chaque soir à 19h',
-    text: "Dix questions de culture générale t'attendent tous les soirs : maths du quotidien, sciences, histoire, géographie, arts, cinéma, sport, astronomie, cuisine, nature et technologies. Elles sont nouvelles chaque jour.",
-    visual: `<div class="sky night tuto-sky"><div class="stars"></div><div class="sky-content"><div class="clock">19:00</div></div></div>`,
+    title: 'Deux quiz par jour',
+    text: "Un quiz t'attend à 9h et un autre à 19h : dix questions de culture générale sur quinze thèmes, des maths du quotidien à la mythologie en passant par le cinéma et les jeux vidéo. Elles sont nouvelles à chaque fois.",
+    visual: `<div class="tuto-row"><span class="clock-mini">9:00</span><span class="clock-mini">19:00</span></div>`,
   },
   {
     title: '20 secondes par question',
@@ -750,30 +666,35 @@ const TUTO = [
     visual: `<div class="choices tuto-choices"><div class="choice right"><span class="key">B</span><span>115,20 €</span></div><div class="choice dim"><span class="key">C</span><span>124 €</span></div></div>`,
   },
   {
-    title: "24 heures pour jouer",
-    text: "Le quiz de 19h compte pour le classement du soir jusqu'au lendemain 19h. Pas dispo ce soir ? Tu peux encore le faire demain dans la journée.",
-    visual: `<div class="tuto-row"><span class="chip todo">À jouer</span><span class="muted small">jusqu'à demain 19h</span></div>`,
+    title: '24 heures pour jouer',
+    text: "Chaque quiz compte pour le classement pendant 24 heures. Le quiz de 9h compte jusqu'au lendemain 9h, celui de 19h jusqu'au lendemain 19h. Ensuite, tu peux encore le rattraper dans les Archives : il ne compte plus pour le classement du jour, et compte pour moitié au classement général.",
+    visual: `<div class="tuto-row"><span class="chip todo">À jouer</span><span class="chip">À rattraper</span><span class="chip late">Rattrapé 8/10</span></div>`,
   },
   {
-    title: 'Rattrape les soirs manqués',
-    text: "Dans Archives, tu retrouves tous les anciens quiz. Un rattrapage ne compte pas pour le classement du soir, et compte pour moitié au classement général.",
-    visual: `<div class="tuto-row"><span class="chip">À rattraper</span><span class="chip late">Rattrapé 8/10</span><span class="chip done">9/10</span></div>`,
+    title: 'Le grand défi du dimanche',
+    text: "Chaque dimanche à 10h, un quiz spécial de 20 questions plus difficiles. Les points sont doublés.",
+    visual: `<div class="tuto-row"><span class="slot-dot slot-defi" style="width:18px;height:18px"></span><b class="tuto-big">×2</b></div>`,
+  },
+  {
+    title: 'Des modes de jeu à la demande',
+    text: "Dans l'onglet Modes : défie un ami en duel, tiens le plus longtemps possible en Survie, enchaîne les réponses en Contre-la-montre, ou essaie le Vrai ou faux éclair, le Juste nombre et la Chronologie. L'Entraînement te laisse réviser un thème, sans classement.",
+    visual: `<div class="tuto-row tuto-modes">${['survie', 'clm', 'vf', 'juste_nombre', 'chrono', 'duel'].map((m) => `<span class="mode-ico mode-${m}">${MODES[m].icon}</span>`).join('')}</div>`,
   },
   {
     title: 'Classements et série',
-    text: "Compare-toi aux autres sur la soirée, la semaine (du lundi au dimanche) et depuis le début. Joue chaque soir pour faire grimper ta série 🔥.",
+    text: "Compare-toi sur chaque quiz, sur la journée (matin et soir additionnés), sur la semaine et depuis le début. Les modes ont leurs propres records. Joue au moins un quiz par jour pour faire grimper ta série 🔥.",
     visual: `<ol class="list panel panel-tight tuto-list"><li><span class="rank r1">1</span><span class="who">Toi ?</span><span class="pts">1 510</span></li><li><span class="rank r2">2</span><span class="who">Un ami</span><span class="pts">1 240</span></li></ol>`,
   },
   {
     title: 'Partage et corrige',
-    text: "À la fin, partage ton résultat sur WhatsApp ou Discord sans dévoiler les réponses, et relis la correction. Si une question te semble fausse, utilise « Signaler une erreur ».",
+    text: "À la fin d'un quiz, partage ton résultat sur WhatsApp ou Discord sans dévoiler les réponses, et relis la correction. Si une question te semble fausse, utilise « Signaler une erreur ».",
     visual: `<div class="grid-emoji">🟩🟩🟥🟩🟩🟩🟥🟩🟩🟩</div>`,
   },
 ];
 
-async function viewTutorial(alive) {
+async function viewTutorial() {
   let i = 0;
-  const finish = () => { store(`qds-tuto-${me.id}`, 'done'); location.replace('#/'); };
+  const finish = () => { store(`qds-tuto2-${state.me.id}`, 'done'); location.replace('#/'); };
   const show = () => {
     const step = TUTO[i];
     const last = i === TUTO.length - 1;
@@ -806,8 +727,10 @@ async function viewTutorial(alive) {
 // Administration
 // ---------------------------------------------------------------------
 async function viewAdmin(alive) {
-  if (!me.is_admin) { location.replace('#/'); return; }
-  const [invites, reports, members] = await Promise.all([rpc('list_invites'), rpc('admin_reports'), rpc('admin_members')]);
+  if (!state.me.is_admin) { location.replace('#/'); return; }
+  const [invites, reports, members, bank] = await Promise.all([
+    rpc('list_invites'), rpc('admin_reports'), rpc('admin_members'), rpc('admin_bank'),
+  ]);
   if (!alive()) return;
   const today = parisToday();
   render(`
@@ -832,11 +755,20 @@ async function viewAdmin(alive) {
         <h2>Quiz</h2>
         <div class="row wrap">
           <input class="input" type="date" id="qdate" value="${today}" style="width:auto">
+          <select class="input" id="qslot" style="width:auto">
+            <option value="matin">Matin (9h)</option><option value="soir" selected>Soir (19h)</option><option value="defi">Défi du dimanche</option></select>
           <button class="btn" id="qshow">Afficher</button>
           <button class="btn btn-lamp" id="qgen">Générer</button>
         </div>
-        <p class="muted small">La génération automatique tourne chaque nuit. Ici, tu peux créer les quiz des jours passés (pour remplir les archives) ou préparer jusqu'à 7 jours à l'avance.</p>
+        <p class="muted small">La génération automatique tourne chaque nuit. Ici, tu peux créer les quiz des jours passés (pour remplir les archives) ou préparer jusqu'à 7 jours à l'avance. Le défi ne peut être créé que pour un dimanche.</p>
         <div id="qbox"></div>
+      </section>
+
+      <section class="panel stack">
+        <h2>Banque de questions des modes</h2>
+        <p>QCM : <b>${bank.qcm ?? 0}</b>, vrai ou faux : <b>${bank.tf ?? 0}</b>, juste nombre : <b>${bank.number ?? 0}</b>, chronologie : <b>${bank.chrono ?? 0}</b></p>
+        <p class="muted small">Gemini la complète toutes les heures jusqu'à 600 QCM, 300 vrai ou faux, 150 juste nombre et 100 chronologies.</p>
+        <button class="btn btn-sm" id="fill">Ajouter un lot maintenant</button>
       </section>
 
       <section class="panel stack">
@@ -857,7 +789,7 @@ async function viewAdmin(alive) {
     </div>`, { tab: 'profil' });
 
   const inviteLink = (code) => `${siteUrl()}?invite=${code}`;
-  const inviteMsg = (code) => `Je t'invite sur Quiz du Soir, un quiz de culture générale chaque soir à 19h. Connecte-toi avec Google ici : ${inviteLink(code)} (code d'invitation : ${code})`;
+  const inviteMsg = (code) => `Je t'invite sur Quiz du Soir : deux quiz de culture générale par jour (9h et 19h) et des modes de jeu entre amis. Connecte-toi avec Google ici : ${inviteLink(code)} (code d'invitation : ${code})`;
 
   document.getElementById('inv').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -886,13 +818,23 @@ async function viewAdmin(alive) {
     showQuiz();
     document.getElementById('qbox').scrollIntoView({ behavior: 'smooth' });
   }));
+  document.getElementById('fill').addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    toast('Gemini prépare un lot de questions…');
+    const { data, error } = await sb.functions.invoke('fill-bank', { body: {} });
+    e.target.disabled = false;
+    if (error) return toast('La génération a échoué, réessaie plus tard');
+    toast(data.status === 'full' ? 'La banque est déjà pleine' : `${data.kept} questions ajoutées`);
+    route();
+  });
 
   const qbox = document.getElementById('qbox');
+  const sel = () => ({ date: document.getElementById('qdate').value, slot: document.getElementById('qslot').value });
   async function showQuiz() {
-    const date = document.getElementById('qdate').value;
+    const { date, slot } = sel();
     qbox.innerHTML = spinner;
-    const quiz = await rpc('admin_quiz', { p_date: date }).catch((e) => { toast(e.message); return null; });
-    if (!quiz) { qbox.innerHTML = '<p class="muted">Pas encore de quiz pour cette date.</p>'; return; }
+    const quiz = await rpc('admin_quiz', { p_date: date, p_slot: slot }).catch((e) => { toast(e.message); return null; });
+    if (!quiz) { qbox.innerHTML = '<p class="muted">Pas encore de quiz pour cette date et ce créneau.</p>'; return; }
     qbox.innerHTML = `<p class="muted small">${quiz.status === 'ready' ? 'Prêt' : 'En cours de génération'}, publié le ${esc(plain(new Date(quiz.publish_at).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' })))}, ${quiz.players} partie(s) commencée(s).</p>
       ${quiz.questions.map((q) => `<form class="admin-q" data-q="${q.id}">
         <p class="q-theme">${q.position}. ${esc(q.theme)}</p>
@@ -917,12 +859,12 @@ async function viewAdmin(alive) {
   }
   document.getElementById('qshow').addEventListener('click', showQuiz);
   document.getElementById('qgen').addEventListener('click', async (e) => {
-    const date = document.getElementById('qdate').value;
-    const existing = await rpc('admin_quiz', { p_date: date }).catch(() => null);
-    if (existing && !confirm('Un quiz existe déjà pour cette date. Le remplacer par un nouveau ?')) return;
+    const { date, slot } = sel();
+    const existing = await rpc('admin_quiz', { p_date: date, p_slot: slot }).catch(() => null);
+    if (existing && !confirm('Un quiz existe déjà pour cette date et ce créneau. Le remplacer par un nouveau ?')) return;
     e.target.disabled = true;
     qbox.innerHTML = `${spinner}<p class="muted" style="text-align:center">Gemini prépare et vérifie les questions (30 s à 1 min)…</p>`;
-    const { data, error } = await sb.functions.invoke('generate-quiz', { body: { date, force: !!existing } });
+    const { data, error } = await sb.functions.invoke('generate-quiz', { body: { date, slot, force: !!existing } });
     e.target.disabled = false;
     if (error) {
       let msg = error.message;
@@ -930,6 +872,7 @@ async function viewAdmin(alive) {
       qbox.innerHTML = `<p class="error">${esc(msg)}</p>`;
       return;
     }
+    if (data.status === 'skip') { qbox.innerHTML = `<p class="error">${esc(data.reason)}</p>`; return; }
     toast(data.status === 'created' ? 'Quiz généré' : 'Ce quiz existe déjà');
     showQuiz();
   });

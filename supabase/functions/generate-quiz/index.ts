@@ -1,5 +1,5 @@
 // =====================================================================
-// Quiz du Soir — génération quotidienne du quiz avec Gemini
+// Quiz du Soir — génération des quiz du jour avec Gemini (matin 9h, soir 19h, défi du dimanche 10h)
 //
 // Appelée par pg_cron (sans authentification) : génère le quiz du jour
 // (date de Paris) s'il n'existe pas encore. Rien d'autre n'est possible
@@ -28,7 +28,9 @@ const MODELS = [
 const THEMES = [
   "Maths du quotidien", "Sciences", "Histoire", "Géographie", "Littérature & Arts",
   "Cinéma & Musique", "Nature & Animaux", "Sport", "Astronomie", "Gastronomie", "Technologies",
+  "Langue française", "Mythologie", "Jeux vidéo & pop culture", "Économie & vie pratique",
 ];
+const SLOTS = ["matin", "soir", "defi"];
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -58,13 +60,17 @@ function shuffle<T>(arr: T[]): T[] {
   return a;
 }
 
-// 10 thèmes du jour : 2 maths du quotidien + 8 autres thèmes différents,
-// puis 4 questions de réserve au cas où la vérification en rejette.
-function planThemes(): string[] {
-  const others = shuffle(THEMES.filter((t) => t !== "Maths du quotidien")).slice(0, 8);
-  const main = shuffle(["Maths du quotidien", "Maths du quotidien", ...others]);
-  const spare = ["Maths du quotidien", ...shuffle(THEMES).slice(0, 3)];
-  return [...main, ...spare];
+// Quiz normal : 10 questions (2 maths + 8 autres thèmes) et 4 de réserve.
+// Grand défi du dimanche : 20 questions (3 maths + 17) et 6 de réserve.
+function planThemes(slot: string): { themes: string[]; count: number; maths: number } {
+  const count = slot === "defi" ? 20 : 10;
+  const maths = slot === "defi" ? 3 : 2;
+  const pool = THEMES.filter((t) => t !== "Maths du quotidien");
+  let others = shuffle(pool);
+  while (others.length < count - maths) others = [...others, ...shuffle(pool)];
+  const main = shuffle([...Array(maths).fill("Maths du quotidien"), ...others.slice(0, count - maths)]);
+  const spare = ["Maths du quotidien", ...shuffle(THEMES).slice(0, slot === "defi" ? 5 : 3)];
+  return { themes: [...main, ...spare], count, maths };
 }
 
 async function callGemini(prompt: string, schema: unknown, temperature: number): Promise<any> {
@@ -133,7 +139,10 @@ const CHECK_SCHEMA = {
   required: ["verdicts"],
 };
 
-function generationPrompt(themes: string[], avoid: string[]): string {
+function generationPrompt(themes: string[], avoid: string[], slot: string): string {
+  const level = slot === "defi"
+    ? "Niveau DIFFICILE (grand défi du dimanche) : un adulte très cultivé trouve environ 4 questions sur 10. Privilégie les détails précis, les pièges classiques et les connaissances moins courantes, sans tomber dans l'obscur."
+    : "Niveau moyen : un adulte cultivé trouve environ 6 questions sur 10. Évite les questions trop faciles (capitales évidentes, planète rouge…) et les détails obscurs.";
   return `Tu écris le "Quiz du Soir", un quiz quotidien de culture générale en français pour des adultes curieux.
 
 Écris exactement ${themes.length} questions à choix multiple, dans cet ordre de thèmes :
@@ -141,7 +150,7 @@ ${themes.map((t, i) => `${i + 1}. ${t}`).join("\n")}
 
 Règles :
 - Une seule bonne réponse, indiscutable et vérifiable, sur des faits stables (pas d'actualité récente, pas de records susceptibles d'avoir changé).
-- Niveau moyen : un adulte cultivé trouve environ 6 questions sur 10. Évite les questions trop faciles et les détails obscurs.
+- ${level}
 - "Maths du quotidien" : problèmes concrets un peu corsés, à résoudre de tête en moins de 20 secondes (pourcentages successifs, vitesse moyenne, proportionnalité inverse, fractions, conversions, durées, intérêts, échelles). Les mauvaises réponses correspondent aux erreurs classiques (par exemple additionner deux pourcentages).
 - Question en une ou deux phrases courtes (moins de 220 caractères).
 - "correct" : la bonne réponse, courte (moins de 60 caractères).
@@ -171,10 +180,10 @@ function clean(s: unknown, max: number): string {
   return String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-async function buildQuiz(): Promise<any[]> {
+async function buildQuiz(slot: string): Promise<any[]> {
   const { data: recent } = await db.rpc("recent_prompts", { p_limit: 300 });
-  const themes = planThemes();
-  const gen = await callGemini(generationPrompt(themes, recent ?? []), GEN_SCHEMA, 1.0);
+  const { themes, count, maths: nMaths } = planThemes(slot);
+  const gen = await callGemini(generationPrompt(themes, recent ?? [], slot), GEN_SCHEMA, 1.0);
 
   const items = (gen.questions ?? []).filter((q: any) =>
     q && q.prompt && q.correct && Array.isArray(q.wrong) && q.wrong.length >= 3 &&
@@ -190,15 +199,15 @@ async function buildQuiz(): Promise<any[]> {
   }
 
   const valid = items.filter((_: any, i: number) => okIdx.has(i));
-  // Les 10 premières questions validées, en gardant au moins 2 maths si possible.
+  // Les premières questions validées, en gardant le bon nombre de maths si possible.
   const picked: any[] = [];
   const maths = valid.filter((q: any) => q.theme === "Maths du quotidien");
-  picked.push(...maths.slice(0, 2));
+  picked.push(...maths.slice(0, nMaths));
   for (const q of valid) {
-    if (picked.length >= 10) break;
+    if (picked.length >= count) break;
     if (!picked.includes(q)) picked.push(q);
   }
-  if (picked.length < 10) throw new Error(`Seulement ${picked.length} questions valides, nouvel essai plus tard`);
+  if (picked.length < count) throw new Error(`Seulement ${picked.length} questions valides, nouvel essai plus tard`);
 
   return shuffle(picked).map((q: any) => {
     const correct = clean(q.correct, 80);
@@ -234,6 +243,7 @@ Deno.serve(async (req) => {
   const today = parisToday();
   let date = today;
   let force = false;
+  const slot = SLOTS.includes(body.slot) ? body.slot : "soir";
   if (isAdmin) {
     if (typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date)) date = body.date;
     force = body.force === true;
@@ -241,19 +251,25 @@ Deno.serve(async (req) => {
     if (new Date(date) > max) return json({ error: "7 jours d'avance maximum" }, 400);
   }
 
+  // Le grand défi n'existe que le dimanche.
+  const [y, m, d] = date.split("-").map(Number);
+  if (slot === "defi" && new Date(Date.UTC(y, m - 1, d)).getUTCDay() !== 0) {
+    return json({ status: "skip", reason: "Le grand défi n'a lieu que le dimanche", date, slot });
+  }
+
   const { data: claimed, error: claimErr } = await db.rpc("claim_quiz_generation", {
-    p_date: date, p_force: force,
+    p_date: date, p_slot: slot, p_force: force,
   });
   if (claimErr) return json({ error: claimErr.message }, 409);
-  if (!claimed) return json({ status: "exists", date });
+  if (!claimed) return json({ status: "exists", date, slot });
 
   try {
-    const questions = await buildQuiz();
-    const { data: quizId, error } = await db.rpc("ingest_quiz", { p_date: date, p_questions: questions });
+    const questions = await buildQuiz(slot);
+    const { data: quizId, error } = await db.rpc("ingest_quiz", { p_date: date, p_slot: slot, p_questions: questions });
     if (error) throw new Error(error.message);
-    return json({ status: "created", date, quiz_id: quizId });
+    return json({ status: "created", date, slot, quiz_id: quizId });
   } catch (e) {
-    await db.rpc("release_quiz_generation", { p_date: date });
+    await db.rpc("release_quiz_generation", { p_date: date, p_slot: slot });
     console.error(e);
     return json({ error: String((e as Error).message ?? e) }, 500);
   }

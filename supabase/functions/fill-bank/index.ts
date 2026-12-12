@@ -10,6 +10,7 @@
 //   tf     → vrai ou faux éclair
 //   number → le juste nombre
 //   chrono → chronologie
+//   tower  → la Tour des défis (5 niveaux de difficulté, priorité absolue)
 // =====================================================================
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -62,7 +63,12 @@ async function gemini(prompt: string, schema: unknown, temperature: number): Pro
 }
 
 const arr = (items: unknown) => ({ type: "object", properties: { items: { type: "array", items } }, required: ["items"] });
+const QCM_ITEM = { type: "object", properties: {
+    theme: { type: "string" }, prompt: { type: "string" }, correct: { type: "string" },
+    wrong: { type: "array", items: { type: "string" } }, explanation: { type: "string" } },
+    required: ["theme", "prompt", "correct", "wrong", "explanation"] };
 const SCHEMAS: Record<string, unknown> = {
+  tower: arr(QCM_ITEM),
   qcm: arr({ type: "object", properties: {
     theme: { type: "string" }, prompt: { type: "string" }, correct: { type: "string" },
     wrong: { type: "array", items: { type: "string" } }, explanation: { type: "string" } },
@@ -88,6 +94,30 @@ const COMMON = `Règles générales :
 - "theme" : recopie exactement un des thèmes suivants : ${THEMES.join(", ")}.
 - Varie les thèmes, les époques et les régions du monde.
 - "explanation" : 1 ou 2 phrases (moins de 260 caractères) qui expliquent la réponse.`;
+
+const LEVELS: Record<number, string> = {
+  1: "Niveau 1 sur 5 (premiers étages) : accessible, la plupart des adultes trouvent la réponse (environ 8 sur 10), sans être enfantin.",
+  2: "Niveau 2 sur 5 : moyen, un adulte cultivé trouve environ 6 fois sur 10.",
+  3: "Niveau 3 sur 5 : difficile, connaissances précises ; un adulte cultivé trouve environ 4 fois sur 10.",
+  4: "Niveau 4 sur 5 : très difficile, pour passionnés (environ 2 à 3 sur 10), avec des mauvaises réponses très proches.",
+  5: "Niveau 5 sur 5 (sommets de la tour) : expert, détails pointus mais vérifiables et indiscutables ; mauvaises réponses très crédibles.",
+};
+
+function towerPrompt(level: number, n: number, avoid: string[]): string {
+  const themes = shuffle(THEMES);
+  const spread = Array.from({ length: n }, (_, i) => themes[i % themes.length]);
+  return `Tu écris les questions de "La Tour des défis", une tour de quiz sans fin : plus on monte, plus c'est dur.
+
+Écris ${n} questions à choix multiple. ${LEVELS[level] ?? LEVELS[5]}
+"correct" : la bonne réponse (moins de 60 caractères). "wrong" : exactement 3 mauvaises réponses plausibles, de même format. Jamais "Toutes les réponses" ni "Aucune". Pour les maths du quotidien : calcul faisable de tête en 20 secondes, de plus en plus astucieux avec le niveau.
+
+Répartis les thèmes ainsi : ${spread.join(", ")}.
+
+${COMMON.replace(/- Niveau moyen[^\n]*\n/, "")}
+
+N'écris rien de semblable à ces questions déjà existantes :
+${avoid.slice(0, 150).map((p) => `- ${p}`).join("\n") || "- (aucune)"}`;
+}
 
 function genPrompt(kind: string, n: number, avoid: string[]): string {
   const themes = shuffle(THEMES);
@@ -125,16 +155,16 @@ ${JSON.stringify(items.map((x, index) => ({ index, ...x })))}`, CHECK, 0);
   }
 }
 
-function toBank(kind: string, x: any): any | null {
+function toBank(kind: string, x: any, level: number | null = null): any | null {
   const theme = THEMES.includes(x.theme) ? x.theme : "Culture générale";
   const explanation = clean(x.explanation, 400);
-  if (kind === "qcm") {
+  if (kind === "qcm" || kind === "tower") {
     const correct = clean(x.correct, 80);
     const wrong = (x.wrong ?? []).slice(0, 3).map((w: string) => clean(w, 80));
     if (!x.prompt || !correct || wrong.length < 3) return null;
     if (new Set([correct, ...wrong].map((s) => s.toLowerCase())).size !== 4) return null;
     const choices = shuffle([correct, ...wrong]);
-    return { kind, theme, payload: { prompt: clean(x.prompt, 300), choices }, answer: { index: choices.indexOf(correct) }, explanation };
+    return { kind, theme, payload: { prompt: clean(x.prompt, 300), choices }, answer: { index: choices.indexOf(correct) }, explanation, level };
   }
   if (kind === "tf") {
     if (!x.statement || typeof x.truth !== "boolean") return null;
@@ -170,7 +200,15 @@ Deno.serve(async (req) => {
 
   const { data: counts } = await db.rpc("bank_counts");
   const have = (k: string) => Number(counts?.[k] ?? 0);
-  let kind: string | undefined = typeof body.kind === "string" && TARGET[body.kind] ? body.kind : undefined;
+  let kind: string | undefined = typeof body.kind === "string" && (TARGET[body.kind] || body.kind === "tower") ? body.kind : undefined;
+  let level: number | null = kind === "tower" ? Math.min(5, Math.max(1, Number(body.level) || 1)) : null;
+
+  // La tour passe en premier : un niveau dont le stock est bas est servi avant tout le reste.
+  if (!kind) {
+    const { data: needs } = await db.rpc("tower_needs");
+    const low = (needs ?? []).find((n: any) => n.stock < 30);
+    if (low) { kind = "tower"; level = low.level; }
+  }
   if (!kind) {
     const needy = Object.keys(TARGET).filter((k) => have(k) < TARGET[k])
       .sort((a, b) => have(a) / TARGET[a] - have(b) / TARGET[b]);
@@ -179,14 +217,17 @@ Deno.serve(async (req) => {
   if (!kind) return json({ status: "full", counts });
 
   try {
-    const { data: recent } = await db.rpc("bank_recent", { p_kind: kind, p_limit: 200 });
-    const gen = await gemini(genPrompt(kind, BATCH[kind], recent ?? []), SCHEMAS[kind], 1.0);
+    const { data: recent } = kind === "tower"
+      ? await db.rpc("tower_recent", { p_level: level, p_limit: 150 })
+      : await db.rpc("bank_recent", { p_kind: kind, p_limit: 200 });
+    const prompt = kind === "tower" ? towerPrompt(level!, 25, recent ?? []) : genPrompt(kind, BATCH[kind], recent ?? []);
+    const gen = await gemini(prompt, SCHEMAS[kind], 1.0);
     const raw = (gen.items ?? []).filter((x: any) => x && typeof x === "object");
     const ok = await verify(kind, raw);
-    const rows = raw.filter((_: any, i: number) => ok.has(i)).map((x: any) => toBank(kind!, x)).filter(Boolean);
+    const rows = raw.filter((_: any, i: number) => ok.has(i)).map((x: any) => toBank(kind!, x, level)).filter(Boolean);
     const { data: n, error } = await db.rpc("ingest_bank", { p_items: rows });
     if (error) throw new Error(error.message);
-    return json({ status: "filled", kind, generated: raw.length, kept: n, before: have(kind) });
+    return json({ status: "filled", kind, level, generated: raw.length, kept: n });
   } catch (e) {
     console.error(e);
     return json({ error: String((e as Error).message ?? e), kind }, 500);

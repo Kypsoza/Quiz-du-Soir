@@ -7,8 +7,10 @@ import {
   sb, $view, state, THEMES, SLOT, esc, plain, fmtNum, nowServer, siteUrl, store, parseDay, fmtDay,
   fmtShort, parisToday, parisHour, countdown, durationText, rpc, toast, copyText, shareText, onLeave,
   spinner, render, setTheme, timerHtml, runTimer,
-} from './core.js?v=3';
-import { viewModes, viewRun, viewDuelPicker, MODES, modeBoardHtml } from './modes.js?v=3';
+} from './core.js?v=4';
+import { viewModes, viewRun, viewDuelPicker, MODES, modeBoardHtml } from './modes.js?v=4';
+import { viewTower, viewTowerPlay, towerBoardHtml, towerIcon } from './tower.js?v=4';
+import { initInstall, installCardHtml, bindInstall } from './install.js?v=4';
 import { QUESTION_SECONDS } from './config.js';
 
 // ---------------------------------------------------------------------
@@ -131,6 +133,8 @@ const routes = [
   [/^#\/classement$/, viewBoard, 'classement'],
   [/^#\/modes$/, viewModes, 'modes'],
   [/^#\/duel$/, viewDuelPicker, 'modes'],
+  [/^#\/tour$/, viewTower, 'modes'],
+  [/^#\/tour\/jeu$/, viewTowerPlay, null],
   [/^#\/jeu\/([a-z_]+)(?:\/(.+))?$/, viewRun, null],
   [/^#\/profil$/, viewProfile, 'profil'],
   [/^#\/admin$/, viewAdmin, 'profil'],
@@ -142,9 +146,8 @@ export async function route() {
   state.cleanups = [];
   const me = state.me;
   if (!me || !me.is_member || !me.pseudo) return;
-  const tutoKey = `qds-tuto2-${me.id}`;
-  if (!store(tutoKey) && location.hash !== '#/didacticiel') {
-    store(tutoKey, 'pending');
+  // Le didacticiel est mémorisé dans le compte : vu sur le téléphone, il ne revient pas sur le PC.
+  if (!me.tutorial_done && location.hash !== '#/didacticiel') {
     location.replace('#/didacticiel');
     return;
   }
@@ -244,6 +247,7 @@ async function viewHome(alive) {
     <div class="stack-lg">
       <div class="page-head"><div><h1>${parisHour() < 18 ? 'Bonjour' : 'Bonsoir'} ${esc(me.pseudo)}</h1></div></div>
       ${hero}
+      ${installCardHtml(false)}
       <section class="stack">
         <h2>Aujourd'hui</h2>
         <ul class="list panel panel-tight">${dayRows}</ul>
@@ -269,6 +273,7 @@ async function viewHome(alive) {
       </section>
     </div>`, { tab: 'home' });
 
+  bindInstall();
   const sky = document.getElementById('sky');
   const clock = document.getElementById('clock');
   const tick = () => {
@@ -514,12 +519,12 @@ async function viewArchives(alive) {
 // ---------------------------------------------------------------------
 // Classement
 // ---------------------------------------------------------------------
-const BOARD_MODES = ['survie', 'clm', 'vf', 'juste_nombre', 'chrono'];
+const BOARD_MODES = ['tour', 'survie', 'clm', 'vf', 'juste_nombre', 'chrono'];
 
 async function viewBoard(alive) {
   let family = store('qds-board-family') || 'quiz';
   let period = store('qds-board') || 'day';
-  let mode = store('qds-board-mode') || 'survie';
+  let mode = store('qds-board-mode') || 'tour';
   let mperiod = store('qds-board-mperiod') || 'week';
 
   render(`
@@ -542,10 +547,10 @@ async function viewBoard(alive) {
         `<button role="tab" data-p="${k}" aria-selected="${k === period}">${l}</button>`).join('')}</div>`;
     } else {
       ctrl.innerHTML = `<div class="chips" role="group" aria-label="Mode">${BOARD_MODES.map((m) =>
-        `<button class="chip-btn" data-m="${m}" aria-pressed="${m === mode}">${esc(MODES[m].name)}</button>`).join('')}</div>
-        <div class="tabs" role="tablist" style="margin-top:10px">
+        `<button class="chip-btn" data-m="${m}" aria-pressed="${m === mode}">${esc(m === 'tour' ? 'Tour des défis' : MODES[m].name)}</button>`).join('')}</div>
+        ${mode === 'tour' ? '' : `<div class="tabs" role="tablist" style="margin-top:10px">
           <button role="tab" data-mp="week" aria-selected="${mperiod === 'week'}">Semaine</button>
-          <button role="tab" data-mp="all" aria-selected="${mperiod === 'all'}">Record absolu</button></div>`;
+          <button role="tab" data-mp="all" aria-selected="${mperiod === 'all'}">Record absolu</button></div>`}`;
     }
     ctrl.querySelectorAll('[data-p]').forEach((b) => b.addEventListener('click', () => { period = b.dataset.p; store('qds-board', period); load(); }));
     ctrl.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', () => { mode = b.dataset.m; store('qds-board-mode', mode); load(); }));
@@ -570,6 +575,13 @@ async function viewBoard(alive) {
         box.innerHTML = b.rows.length ? `<ol class="list panel panel-tight">${b.rows.map((r) => rowHtml(r)).join('')}</ol>`
           : `<div class="panel empty stack"><p>Personne n'est encore classé ici.</p><a class="btn btn-lamp" href="#/">Jouer</a></div>`;
       } else {
+        if (mode === 'tour') {
+          const t = await rpc('tower_info');
+          if (!alive()) return;
+          sub.textContent = 'Étage le plus haut atteint cette saison. À égalité, le premier arrivé passe devant.';
+          box.innerHTML = towerBoardHtml(t.board);
+          return;
+        }
         const b = await rpc('mode_board', { p_mode: mode, p_period: mperiod });
         if (!alive()) return;
         sub.textContent = `${MODES[mode].name} : meilleure partie de chacun ${mperiod === 'week' ? 'cette semaine' : 'depuis le début'} (${MODES[mode].unit}).`;
@@ -624,6 +636,7 @@ async function viewProfile(alive) {
           <button data-t="light" aria-pressed="${theme === 'light'}">Clair</button>
         </div>
       </section>
+      ${installCardHtml(true)}
       <div class="stack">
         <a class="btn btn-block" href="#/didacticiel">Revoir le didacticiel</a>
         ${me.is_admin ? '<a class="btn btn-block" href="#/admin">Administration</a>' : ''}
@@ -632,6 +645,7 @@ async function viewProfile(alive) {
       </div>
     </div>`, { tab: 'profil' });
   bindLogout();
+  bindInstall();
   document.querySelectorAll('.seg button[data-t]').forEach((b) => b.addEventListener('click', () => {
     setTheme(b.dataset.t);
     document.querySelectorAll('.seg button[data-t]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
@@ -678,8 +692,13 @@ const TUTO = [
   },
   {
     title: 'Des modes de jeu à la demande',
-    text: "Dans l'onglet Modes : défie un ami en duel, tiens le plus longtemps possible en Survie, enchaîne les réponses en Contre-la-montre, ou essaie le Vrai ou faux éclair, le Juste nombre et la Chronologie. L'Entraînement te laisse réviser un thème, sans classement.",
+    text: "Dans l'onglet Modes : grimpe la Tour des défis, défie un ami en duel, tiens le plus longtemps possible en Survie, enchaîne les réponses en Contre-la-montre, ou essaie le Vrai ou faux éclair, le Juste nombre et la Chronologie. L'Entraînement te laisse réviser un thème, sans classement.",
     visual: `<div class="tuto-row tuto-modes">${['survie', 'clm', 'vf', 'juste_nombre', 'chrono', 'duel'].map((m) => `<span class="mode-ico mode-${m}">${MODES[m].icon}</span>`).join('')}</div>`,
+  },
+  {
+    title: 'La Tour des défis',
+    text: "Une tour sans fin, la même pour tous, renouvelée chaque mois. Chaque étage est une question, de plus en plus difficile. Tu as 3 vies, 4 jokers façon « Qui veut gagner des millions » et un pouvoir à choisir tous les 5 étages. Tous les 10 étages, un palier : ta prochaine ascension repartira de là.",
+    visual: `<div class="tuto-row"><span class="mode-ico mode-ico-lg mode-tour">${towerIcon}</span><div class="tuto-points"><b style="color:var(--lamp-text)">Étage 37</b><span>ton record de la saison</span></div></div>`,
   },
   {
     title: 'Classements et série',
@@ -695,7 +714,11 @@ const TUTO = [
 
 async function viewTutorial() {
   let i = 0;
-  const finish = () => { store(`qds-tuto2-${state.me.id}`, 'done'); location.replace('#/'); };
+  const finish = async () => {
+    state.me.tutorial_done = true;
+    rpc('mark_tutorial_done').catch(() => {});
+    location.replace('#/');
+  };
   const show = () => {
     const step = TUTO[i];
     const last = i === TUTO.length - 1;
@@ -880,4 +903,5 @@ async function viewAdmin(alive) {
 }
 
 // ---------------------------------------------------------------------
+initInstall();
 boot().catch((e) => render(`<div class="empty"><p class="error">${esc(e.message)}</p></div>`));

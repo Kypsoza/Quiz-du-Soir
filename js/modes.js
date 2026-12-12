@@ -6,7 +6,8 @@
 // =====================================================================
 import {
   state, THEMES, esc, fmtNum, siteUrl, rpc, toast, shareText, onLeave, spinner, render, timerHtml, runTimer,
-} from './core.js?v=3';
+} from './core.js?v=4';
+import { towerIcon, seasonName } from './tower.js?v=4';
 
 const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 
@@ -73,7 +74,7 @@ export function modeBoardHtml(rows, mode) {
 // Page des modes
 // ---------------------------------------------------------------------
 export async function viewModes(alive) {
-  const data = await rpc('my_modes');
+  const [data, tower] = await Promise.all([rpc('my_modes'), rpc('tower_info').catch(() => null)]);
   if (!alive()) return;
   const bank = data.bank ?? {};
   const ready = (kind) => (bank[kind] ?? 0) >= MIN_BANK[kind];
@@ -95,6 +96,11 @@ export async function viewModes(alive) {
     <div class="page-head"><div><h1>Modes de jeu</h1>
       <p class="muted">Pour jouer entre deux quiz et battre les records de tes amis.</p></div></div>
     <div class="stack-lg">
+      ${tower ? `<a class="tower-card" href="#/tour">
+        <span class="mode-ico mode-ico-lg mode-tour">${towerIcon}</span>
+        <div><h2>La Tour des défis</h2>
+          <p class="small">Saison de ${esc(seasonName(tower.season))}. ${tower.run ? `Ascension en cours, étage ${tower.run.floor}.` : tower.best_floor ? `Ton record : étage ${tower.best_floor}.` : 'Une tour sans fin, la même pour tous.'}</p></div>
+        <span class="chip todo">${tower.run ? 'Reprendre' : 'Grimper'}</span></a>` : ''}
       <section class="mode-card mode-duel-card">
         <div class="row"><span class="mode-ico mode-duel">${MODES.duel.icon}</span><div><h2>Duel</h2>
           <p class="muted small">${esc(MODES.duel.desc)}</p></div></div>

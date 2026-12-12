@@ -1,0 +1,17 @@
+{
+  "name": "Quiz du Soir",
+  "short_name": "Quiz du Soir",
+  "description": "Deux quiz de culture générale par jour, la Tour des défis et des modes de jeu entre amis.",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#17142f",
+  "theme_color": "#17142f",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

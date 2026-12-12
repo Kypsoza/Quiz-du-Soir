@@ -32,9 +32,10 @@ async function loadMe() {
     return bindLogout();
   }
   if (!state.me) {
-    render(`<div class="welcome"><p>Ton profil n'a pas pu être créé. Reconnecte-toi.</p>
-      <button class="btn" id="out">Se déconnecter</button></div>`);
-    return bindLogout();
+    // Session d'un compte qui n'existe plus (supprimé ou base réinitialisée) : on repart de zéro.
+    await sb.auth.signOut().catch(() => {});
+    viewLogin();
+    return toast('Ta session a expiré, reconnecte-toi');
   }
   if (!state.me.is_member || !state.me.pseudo) return viewOnboarding();
   route();

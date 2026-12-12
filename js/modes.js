@@ -6,7 +6,7 @@
 // =====================================================================
 import {
   state, THEMES, esc, fmtNum, siteUrl, rpc, toast, shareText, onLeave, spinner, render, timerHtml, runTimer,
-} from './core.js';
+} from './core.js?v=3';
 
 const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 

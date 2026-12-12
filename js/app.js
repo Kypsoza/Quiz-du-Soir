@@ -7,8 +7,8 @@ import {
   sb, $view, state, THEMES, SLOT, esc, plain, fmtNum, nowServer, siteUrl, store, parseDay, fmtDay,
   fmtShort, parisToday, parisHour, countdown, durationText, rpc, toast, copyText, shareText, onLeave,
   spinner, render, setTheme, timerHtml, runTimer,
-} from './core.js';
-import { viewModes, viewRun, viewDuelPicker, MODES, modeBoardHtml } from './modes.js';
+} from './core.js?v=3';
+import { viewModes, viewRun, viewDuelPicker, MODES, modeBoardHtml } from './modes.js?v=3';
 import { QUESTION_SECONDS } from './config.js';
 
 // ---------------------------------------------------------------------

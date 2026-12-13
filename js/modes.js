@@ -6,8 +6,8 @@
 // =====================================================================
 import {
   state, THEMES, esc, fmtNum, siteUrl, rpc, toast, shareText, onLeave, spinner, render, timerHtml, runTimer,
-} from './core.js?v=5';
-import { towerIcon, seasonName } from './tower.js?v=5';
+} from './core.js?v=6';
+import { towerIcon, seasonName } from './tower.js?v=6';
 
 const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 

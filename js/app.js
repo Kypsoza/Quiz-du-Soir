@@ -7,10 +7,11 @@ import {
   sb, $view, state, THEMES, SLOT, esc, plain, fmtNum, nowServer, siteUrl, store, parseDay, fmtDay,
   fmtShort, parisToday, parisHour, countdown, durationText, rpc, toast, copyText, shareText, onLeave,
   spinner, render, setTheme, timerHtml, runTimer,
-} from './core.js?v=5';
-import { viewModes, viewRun, viewDuelPicker, MODES, modeBoardHtml } from './modes.js?v=5';
-import { viewTower, viewTowerPlay, towerBoardHtml, towerIcon } from './tower.js?v=5';
-import { initInstall, installCardHtml, bindInstall } from './install.js?v=5';
+} from './core.js?v=6';
+import { viewModes, viewRun, viewDuelPicker, MODES, modeBoardHtml } from './modes.js?v=6';
+import { viewTower, viewTowerPlay, towerBoardHtml, towerIcon } from './tower.js?v=6';
+import { initInstall, installCardHtml, bindInstall } from './install.js?v=6';
+import { pushInviteHtml, bindPushInvite, pushSettingsHtml, bindPushSettings, syncPush } from './push.js?v=6';
 import { QUESTION_SECONDS } from './config.js';
 
 // ---------------------------------------------------------------------
@@ -40,6 +41,7 @@ async function loadMe() {
     return toast('Ta session a expiré, reconnecte-toi');
   }
   if (!state.me.is_member || !state.me.pseudo) return viewOnboarding();
+  syncPush();
   route();
 }
 
@@ -181,10 +183,11 @@ function quizStatus(q) {
 }
 
 async function viewHome(alive) {
-  const [list, stats, board, modes] = await Promise.all([
+  const [list, stats, board, modes, pushCard] = await Promise.all([
     rpc('list_quizzes'), rpc('my_stats'),
     rpc('leaderboard', { p_period: 'day' }).catch(() => null),
     rpc('my_modes').catch(() => null),
+    pushInviteHtml().catch(() => ''),
   ]);
   if (!alive()) return;
   state.serverOffset = new Date(list.now).getTime() - Date.now();
@@ -247,6 +250,7 @@ async function viewHome(alive) {
     <div class="stack-lg">
       <div class="page-head"><div><h1>${parisHour() < 18 ? 'Bonjour' : 'Bonsoir'} ${esc(me.pseudo)}</h1></div></div>
       ${hero}
+      ${pushCard}
       ${installCardHtml(false)}
       <section class="stack">
         <h2>Aujourd'hui</h2>
@@ -274,6 +278,7 @@ async function viewHome(alive) {
     </div>`, { tab: 'home' });
 
   bindInstall();
+  bindPushInvite();
   const sky = document.getElementById('sky');
   const clock = document.getElementById('clock');
   const tick = () => {
@@ -597,7 +602,7 @@ async function viewBoard(alive) {
 // Profil
 // ---------------------------------------------------------------------
 async function viewProfile(alive) {
-  const s = await rpc('my_stats');
+  const [s, pushHtml] = await Promise.all([rpc('my_stats'), pushSettingsHtml().catch(() => '')]);
   if (!alive()) return;
   const me = state.me;
   const acc = s.answers ? Math.round((100 * s.correct) / s.answers) : 0;
@@ -636,6 +641,7 @@ async function viewProfile(alive) {
           <button data-t="light" aria-pressed="${theme === 'light'}">Clair</button>
         </div>
       </section>
+      ${pushHtml}
       ${installCardHtml(true)}
       <div class="stack">
         <a class="btn btn-block" href="#/didacticiel">Revoir le didacticiel</a>
@@ -646,6 +652,7 @@ async function viewProfile(alive) {
     </div>`, { tab: 'profil' });
   bindLogout();
   bindInstall();
+  bindPushSettings(() => route());
   document.querySelectorAll('.seg button[data-t]').forEach((b) => b.addEventListener('click', () => {
     setTheme(b.dataset.t);
     document.querySelectorAll('.seg button[data-t]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
@@ -776,6 +783,16 @@ async function viewAdmin(alive) {
       </section>
 
       <section class="panel stack">
+        <h2>Annoncer une nouveauté</h2>
+        <p class="muted small">Envoie une notification à tous les joueurs qui ont activé les notifications « Nouveautés ».</p>
+        <form id="news" class="stack">
+          <input class="input" name="title" maxlength="80" placeholder="Titre, par exemple : Nouveau mode, la Tour des défis" required>
+          <textarea class="input" name="body" maxlength="240" placeholder="Le message (240 caractères maximum)" required></textarea>
+          <button class="btn btn-lamp" type="submit">Envoyer l'annonce</button>
+        </form>
+      </section>
+
+      <section class="panel stack">
         <h2>Quiz</h2>
         <div class="row wrap">
           <input class="input" type="date" id="qdate" value="${today}" style="width:auto">
@@ -842,6 +859,18 @@ async function viewAdmin(alive) {
     showQuiz();
     document.getElementById('qbox').scrollIntoView({ behavior: 'smooth' });
   }));
+  document.getElementById('news').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (!confirm('Envoyer cette annonce à tous les joueurs abonnés ?')) return;
+    const btn = f.querySelector('[type=submit]');
+    btn.disabled = true;
+    const { data, error } = await sb.functions.invoke('send-push', { body: { type: 'news', title: f.title.value, body: f.body.value } });
+    btn.disabled = false;
+    if (error) return toast("L'envoi a échoué");
+    toast(`Annonce envoyée à ${data.sent} appareil${data.sent > 1 ? 's' : ''}`);
+    f.reset();
+  });
   document.getElementById('fill').addEventListener('click', async (e) => {
     e.target.disabled = true;
     toast('Gemini prépare un lot de questions…');

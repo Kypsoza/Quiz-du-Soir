@@ -16,12 +16,14 @@ js/core.js                     outils partagés (client Supabase, affichage, chr
 js/app.js                      connexion, accueil, quiz du jour, archives, classements, profil, didacticiel, admin
 js/tower.js                    la Tour des défis
 js/install.js                  installation de l'application (PWA)
+js/push.js                     notifications push
 js/modes.js                    modes de jeu (duel, survie, contre-la-montre, entraînement, vrai ou faux, juste nombre, chronologie)
 confidentialite.html           règles de confidentialité
 icon.svg                       icône
 supabase/migrations/           schéma SQL et planification
 supabase/functions/generate-quiz/index.ts   génération des quiz du jour
 supabase/functions/fill-bank/index.ts       remplissage de la banque des modes
+supabase/functions/send-push/index.ts       notifications push
 ```
 
 ## Règles du jeu
@@ -58,6 +60,17 @@ Une tour sans fin, renouvelée chaque mois (saison). Chaque étage est une quest
 - Tous les 5 étages, un pouvoir au choix parmi trois : Second souffle (+1 vie), Bouclier, Sablier (+5 s par question), recharge d'un joker.
 - Ascensions illimitées. Classement de la saison en direct : étage le plus haut atteint.
 - Les étages sont générés à la demande par Gemini (`fill-bank`, type `tower`), avec de l'avance sur le joueur le plus haut.
+
+## Notifications
+
+Notifications Web Push (fonction `send-push`, chiffrement RFC 8291 et signature VAPID en WebCrypto, sans dépendance) :
+
+- ouverture des quiz (9h, 19h, défi du dimanche) : `pg_cron` appelle `send-push` toutes les 5 minutes, chaque quiz n'est annoncé qu'une fois (`notification_log`) ;
+- défi en duel : `create_duel` prévient l'adversaire ;
+- nouveautés : formulaire « Annoncer une nouveauté » dans l'administration ;
+- chaque joueur choisit ce qu'il reçoit dans son profil (quiz, duels, nouveautés) et peut s'envoyer une notification de test.
+
+Les clés VAPID sont créées par la fonction au premier lancement et stockées dans `app_secrets` : la clé privée ne sort jamais du serveur. Sur iPhone, les notifications ne marchent que depuis l'application installée (iOS 16.4 ou plus récent).
 
 ## Application installable
 

@@ -23,6 +23,7 @@ const MODELS = [
   "gemini-3.6-flash",
   "gemini-3.5-flash",
   "gemini-2.5-flash",
+  "gemini-3.5-flash-lite",
 ].filter((m, i, a): m is string => !!m && a.indexOf(m) === i);
 
 const THEMES = [
@@ -91,7 +92,8 @@ async function callGemini(prompt: string, schema: unknown, temperature: number):
         }),
       },
     );
-    if (res.status === 404) { lastErr = `${model} introuvable`; continue; }
+    // Modèle absent ou quota épuisé : on passe au suivant.
+    if ([404, 429, 503].includes(res.status)) { lastErr = `${model} : ${res.status}`; continue; }
     if (!res.ok) throw new Error(`Gemini ${model} : ${res.status} ${await res.text()}`);
     const data = await res.json();
     const text = (data?.candidates?.[0]?.content?.parts ?? [])

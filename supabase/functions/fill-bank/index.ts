@@ -18,7 +18,8 @@ const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
   auth: { persistSession: false },
 });
 const GEMINI_KEY = Deno.env.get("GEMINI_API_KEY") ?? "";
-const MODELS = [Deno.env.get("GEMINI_MODEL"), "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash"]
+// Modèles « Lite » : leur quota gratuit est séparé de celui des quiz du jour.
+const MODELS = [Deno.env.get("GEMINI_BANK_MODEL"), "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"]
   .filter((m, i, a): m is string => !!m && a.indexOf(m) === i);
 
 const THEMES = [
@@ -51,7 +52,8 @@ async function gemini(prompt: string, schema: unknown, temperature: number): Pro
         generationConfig: { temperature, responseMimeType: "application/json", responseSchema: schema },
       }),
     });
-    if (res.status === 404) { last = `${model} introuvable`; continue; }
+    // Modèle absent ou quota épuisé : on passe au suivant.
+    if ([404, 429, 503].includes(res.status)) { last = `${model} : ${res.status}`; continue; }
     if (!res.ok) throw new Error(`Gemini ${model} : ${res.status} ${await res.text()}`);
     const data = await res.json();
     const text = (data?.candidates?.[0]?.content?.parts ?? [])

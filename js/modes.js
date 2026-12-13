@@ -6,8 +6,8 @@
 // =====================================================================
 import {
   state, THEMES, esc, fmtNum, siteUrl, rpc, toast, shareText, onLeave, spinner, render, timerHtml, runTimer,
-} from './core.js?v=4';
-import { towerIcon, seasonName } from './tower.js?v=4';
+} from './core.js?v=5';
+import { towerIcon, seasonName } from './tower.js?v=5';
 
 const svg = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 
@@ -122,10 +122,12 @@ export async function viewModes(alive) {
         <div class="row"><span class="mode-ico mode-entrainement">${MODES.entrainement.icon}</span><div><h2>Entraînement</h2>
           <p class="muted small">${esc(MODES.entrainement.desc)}</p></div></div>
         <div class="chips">${THEMES.map((t) => {
-          const ok = (data.bank_themes?.[t] ?? 0) >= 10;
-          return ok ? `<a class="chip-btn" href="#/jeu/entrainement/${encodeURIComponent(t)}">${esc(t)}</a>`
-            : `<span class="chip-btn is-disabled" title="Questions en préparation">${esc(t)}</span>`;
+          const n = data.bank_themes?.[t] ?? 0;
+          return n >= 10 ? `<a class="chip-btn" href="#/jeu/entrainement/${encodeURIComponent(t)}">${esc(t)}</a>`
+            : `<span class="chip-btn is-waiting" title="Questions en préparation">${esc(t)} <small>${n}/10</small></span>`;
         }).join('')}</div>
+        ${THEMES.some((t) => (data.bank_themes?.[t] ?? 0) < 10)
+          ? '<p class="muted small">Les thèmes grisés sont en préparation : Gemini écrit leurs questions et ils s\'ouvrent dès que 10 sont prêtes.</p>' : ''}
       </section>
     </div>`, { tab: 'modes' });
 }

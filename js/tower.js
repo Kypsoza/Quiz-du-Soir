@@ -4,7 +4,7 @@
 // 3 vies par ascension, paliers tous les 10 étages, 4 jokers,
 // un pouvoir à choisir tous les 5 étages.
 // =====================================================================
-import { state, esc, fmtNum, siteUrl, rpc, toast, shareText, onLeave, spinner, render, timerHtml, runTimer } from './core.js?v=4';
+import { state, esc, fmtNum, siteUrl, rpc, toast, shareText, onLeave, spinner, render, timerHtml, runTimer } from './core.js?v=5';
 
 const JOKERS = {
   fifty: { label: '50:50', title: 'Retire deux mauvaises réponses' },

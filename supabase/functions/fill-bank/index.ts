@@ -119,9 +119,9 @@ N'écris rien de semblable à ces questions déjà existantes :
 ${avoid.slice(0, 150).map((p) => `- ${p}`).join("\n") || "- (aucune)"}`;
 }
 
-function genPrompt(kind: string, n: number, avoid: string[]): string {
+function genPrompt(kind: string, n: number, avoid: string[], theme: string | null = null): string {
   const themes = shuffle(THEMES);
-  const spread = Array.from({ length: n }, (_, i) => themes[i % themes.length]);
+  const spread = theme ? Array(n).fill(theme) : Array.from({ length: n }, (_, i) => themes[i % themes.length]);
   const intro: Record<string, string> = {
     qcm: `Écris ${n} questions à choix multiple. "correct" : la bonne réponse (moins de 60 caractères). "wrong" : exactement 3 mauvaises réponses plausibles, de même format. Jamais "Toutes les réponses" ni "Aucune". Pour les maths du quotidien : problèmes concrets à résoudre de tête en 15 secondes.`,
     tf: `Écris ${n} affirmations pour un jeu de vrai ou faux éclair (5 secondes pour répondre). "statement" : une affirmation courte et nette (moins de 140 caractères), lisible d'un coup d'œil. Environ la moitié vraies, la moitié fausses ; les fausses doivent être crédibles (idées reçues, dates ou chiffres légèrement faux). "truth" : true si l'affirmation est vraie.`,
@@ -202,12 +202,21 @@ Deno.serve(async (req) => {
   const have = (k: string) => Number(counts?.[k] ?? 0);
   let kind: string | undefined = typeof body.kind === "string" && (TARGET[body.kind] || body.kind === "tower") ? body.kind : undefined;
   let level: number | null = kind === "tower" ? Math.min(5, Math.max(1, Number(body.level) || 1)) : null;
+  let theme: string | null = kind === "qcm" && THEMES.includes(body.theme) ? body.theme : null;
 
   // La tour passe en premier : un niveau dont le stock est bas est servi avant tout le reste.
   if (!kind) {
     const { data: needs } = await db.rpc("tower_needs");
     const low = (needs ?? []).find((n: any) => n.stock < 30);
     if (low) { kind = "tower"; level = low.level; }
+  }
+  // Ensuite, chaque thème doit avoir au moins 12 QCM pour l'entraînement.
+  if (!kind) {
+    const { data: rows } = await db.from("bank_questions").select("theme").eq("kind", "qcm");
+    const per: Record<string, number> = Object.fromEntries(THEMES.map((t) => [t, 0]));
+    (rows ?? []).forEach((r: any) => { if (r.theme in per) per[r.theme]++; });
+    const poor = THEMES.filter((t) => per[t] < 12).sort((a, b) => per[a] - per[b]);
+    if (poor.length) { kind = "qcm"; theme = poor[0]; }
   }
   if (!kind) {
     const needy = Object.keys(TARGET).filter((k) => have(k) < TARGET[k])
@@ -220,14 +229,15 @@ Deno.serve(async (req) => {
     const { data: recent } = kind === "tower"
       ? await db.rpc("tower_recent", { p_level: level, p_limit: 150 })
       : await db.rpc("bank_recent", { p_kind: kind, p_limit: 200 });
-    const prompt = kind === "tower" ? towerPrompt(level!, 25, recent ?? []) : genPrompt(kind, BATCH[kind], recent ?? []);
+    const prompt = kind === "tower" ? towerPrompt(level!, 25, recent ?? [])
+      : genPrompt(kind, theme ? 15 : BATCH[kind], recent ?? [], theme);
     const gen = await gemini(prompt, SCHEMAS[kind], 1.0);
     const raw = (gen.items ?? []).filter((x: any) => x && typeof x === "object");
     const ok = await verify(kind, raw);
     const rows = raw.filter((_: any, i: number) => ok.has(i)).map((x: any) => toBank(kind!, x, level)).filter(Boolean);
     const { data: n, error } = await db.rpc("ingest_bank", { p_items: rows });
     if (error) throw new Error(error.message);
-    return json({ status: "filled", kind, level, generated: raw.length, kept: n });
+    return json({ status: "filled", kind, level, theme, generated: raw.length, kept: n });
   } catch (e) {
     console.error(e);
     return json({ error: String((e as Error).message ?? e), kind }, 500);

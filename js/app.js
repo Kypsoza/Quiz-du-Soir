@@ -7,10 +7,10 @@ import {
   sb, $view, state, THEMES, SLOT, esc, plain, fmtNum, nowServer, siteUrl, store, parseDay, fmtDay,
   fmtShort, parisToday, parisHour, countdown, durationText, rpc, toast, copyText, shareText, onLeave,
   spinner, render, setTheme, timerHtml, runTimer,
-} from './core.js?v=4';
-import { viewModes, viewRun, viewDuelPicker, MODES, modeBoardHtml } from './modes.js?v=4';
-import { viewTower, viewTowerPlay, towerBoardHtml, towerIcon } from './tower.js?v=4';
-import { initInstall, installCardHtml, bindInstall } from './install.js?v=4';
+} from './core.js?v=5';
+import { viewModes, viewRun, viewDuelPicker, MODES, modeBoardHtml } from './modes.js?v=5';
+import { viewTower, viewTowerPlay, towerBoardHtml, towerIcon } from './tower.js?v=5';
+import { initInstall, installCardHtml, bindInstall } from './install.js?v=5';
 import { QUESTION_SECONDS } from './config.js';
 
 // ---------------------------------------------------------------------

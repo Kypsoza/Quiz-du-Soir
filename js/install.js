@@ -3,7 +3,7 @@
 // Android / ordinateur : bouton « Installer » (invite du navigateur).
 // iPhone / iPad : explication « Partager → Sur l'écran d'accueil ».
 // =====================================================================
-import { store, toast } from './core.js?v=4';
+import { store, toast } from './core.js?v=5';
 
 let deferred = null;
 const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;

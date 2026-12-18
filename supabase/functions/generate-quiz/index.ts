@@ -74,33 +74,49 @@ function planThemes(slot: string): { themes: string[]; count: number; maths: num
   return { themes: [...main, ...spare], count, maths };
 }
 
-async function callGemini(prompt: string, schema: unknown, temperature: number): Promise<any> {
+// La fonction est coupée par Supabase au bout de 150 s : on se fixe une limite de 125 s (marge pour le plan B)
+// et chaque appel à Gemini reçoit un délai maximal. S'il est dépassé, on passe au modèle suivant.
+const BUDGET_MS = 125_000;
+let startedAt = Date.now();
+const remaining = () => BUDGET_MS - (Date.now() - startedAt);
+
+async function callGemini(prompt: string, schema: unknown, temperature: number, maxMs = 75_000): Promise<any> {
   let lastErr = "";
   for (const model of MODELS) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature,
-            responseMimeType: "application/json",
-            responseSchema: schema,
-          },
-        }),
-      },
-    );
-    // Modèle absent ou quota épuisé : on passe au suivant.
-    if ([404, 429, 503].includes(res.status)) { lastErr = `${model} : ${res.status}`; continue; }
+    const timeout = Math.min(maxMs, remaining() - 5_000);
+    if (timeout < 15_000) { lastErr += " / plus assez de temps"; break; }
+    let res: Response;
+    try {
+      res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature, responseMimeType: "application/json", responseSchema: schema,
+              // Réflexion courte : sans cela, Gemini peut réfléchir plus d'une minute avant d'écrire.
+              thinkingConfig: model.startsWith("gemini-2.5") ? { thinkingBudget: 1024 } : { thinkingLevel: "low" },
+            },
+          }),
+          signal: AbortSignal.timeout(timeout),
+        },
+      );
+    } catch (e) {
+      lastErr = `${model} : trop lent (${Math.round(timeout / 1000)} s)`;
+      console.warn(lastErr, e);
+      continue;
+    }
+    // Modèle absent, quota épuisé ou surchargé : on passe au suivant.
+    if ([404, 429, 500, 503].includes(res.status)) { lastErr = `${model} : ${res.status}`; continue; }
     if (!res.ok) throw new Error(`Gemini ${model} : ${res.status} ${await res.text()}`);
     const data = await res.json();
     const text = (data?.candidates?.[0]?.content?.parts ?? [])
       .filter((p: any) => typeof p.text === "string" && !p.thought)
       .map((p: any) => p.text).join("");
-    if (!text) throw new Error(`Réponse vide de ${model}`);
-    return JSON.parse(text);
+    if (!text) { lastErr = `${model} : réponse vide`; continue; }
+    try { return JSON.parse(text); } catch { lastErr = `${model} : JSON invalide`; continue; }
   }
   throw new Error(`Aucun modèle Gemini disponible (${lastErr})`);
 }
@@ -182,25 +198,71 @@ function clean(s: unknown, max: number): string {
   return String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
+// Plan B si Gemini ne répond pas à temps : le quiz est tiré de la banque de questions
+// (déjà générées à l'avance), sans reprendre une question d'un quiz récent.
+async function bankQuiz(slot: string, recent: string[]): Promise<any[]> {
+  const { count, maths: nMaths } = planThemes(slot);
+  const { data, error } = await db.from("bank_questions")
+    .select("id, theme, payload, answer, explanation").eq("kind", "qcm").limit(1000);
+  if (error) throw new Error(error.message);
+  const seen = new Set(recent.map((p) => clean(p, 300).toLowerCase()));
+  const pool = shuffle((data ?? []).filter((b: any) =>
+    Array.isArray(b.payload?.choices) && b.payload.choices.length === 4 &&
+    Number.isInteger(b.answer?.index) && !seen.has(clean(b.payload.prompt, 300).toLowerCase())));
+  const picked: any[] = pool.filter((b) => b.theme === "Maths du quotidien").slice(0, nMaths);
+  const usedThemes = new Map<string, number>();
+  for (const b of pool) {
+    if (picked.length >= count) break;
+    if (picked.includes(b) || b.theme === "Maths du quotidien") continue;
+    if ((usedThemes.get(b.theme) ?? 0) >= (slot === "defi" ? 2 : 1)) continue;
+    usedThemes.set(b.theme, (usedThemes.get(b.theme) ?? 0) + 1);
+    picked.push(b);
+  }
+  for (const b of pool) { if (picked.length >= count) break; if (!picked.includes(b)) picked.push(b); }
+  if (picked.length < count) throw new Error("Banque de questions insuffisante");
+  return shuffle(picked).map((b: any) => ({
+    theme: THEMES.includes(b.theme) ? b.theme : "Culture générale",
+    prompt: clean(b.payload.prompt, 300),
+    choices: b.payload.choices.map((c: string) => clean(c, 80)),
+    correct_index: b.answer.index,
+    explanation: clean(b.explanation, 400),
+  }));
+}
+
 async function buildQuiz(slot: string): Promise<any[]> {
   const { data: recent } = await db.rpc("recent_prompts", { p_limit: 300 });
+  try {
+    return await geminiQuiz(slot, recent ?? []);
+  } catch (e) {
+    console.warn("Gemini indisponible, quiz tiré de la banque :", e);
+    return await bankQuiz(slot, recent ?? []);
+  }
+}
+
+async function geminiQuiz(slot: string, recent: string[]): Promise<any[]> {
   const { themes, count, maths: nMaths } = planThemes(slot);
-  const gen = await callGemini(generationPrompt(themes, recent ?? [], slot), GEN_SCHEMA, 1.0);
+  const gen = await callGemini(generationPrompt(themes, recent ?? [], slot), GEN_SCHEMA, 1.0, 55_000);
 
   const items = (gen.questions ?? []).filter((q: any) =>
     q && q.prompt && q.correct && Array.isArray(q.wrong) && q.wrong.length >= 3 &&
     new Set([q.correct, ...q.wrong.slice(0, 3)].map((x: string) => clean(x, 80).toLowerCase())).size === 4
   );
 
-  let okIdx = new Set<number>(items.map((_: any, i: number) => i));
-  try {
-    const check = await callGemini(checkPrompt(items), CHECK_SCHEMA, 0);
-    okIdx = new Set((check.verdicts ?? []).filter((v: any) => v.ok).map((v: any) => v.index));
-  } catch (e) {
-    console.warn("Vérification impossible, questions conservées :", e);
+  // Vérification par une seconde passe, seulement s'il reste assez de temps.
+  // Les questions validées passent en premier ; s'il en manque, on complète avec les autres.
+  let order = items.map((_: any, i: number) => i);
+  if (remaining() > 35_000) {
+    try {
+      const check = await callGemini(checkPrompt(items), CHECK_SCHEMA, 0, remaining() - 10_000);
+      const ok = new Set<number>((check.verdicts ?? []).filter((v: any) => v.ok).map((v: any) => v.index));
+      const good = order.filter((i) => ok.has(i));
+      order = good.length >= count ? good : [...good, ...order.filter((i) => !ok.has(i))];
+    } catch (e) {
+      console.warn("Vérification impossible, questions conservées :", e);
+    }
   }
 
-  const valid = items.filter((_: any, i: number) => okIdx.has(i));
+  const valid = order.map((i) => items[i]);
   // Les premières questions validées, en gardant le bon nombre de maths si possible.
   const picked: any[] = [];
   const maths = valid.filter((q: any) => q.theme === "Maths du quotidien");
@@ -225,6 +287,7 @@ async function buildQuiz(slot: string): Promise<any[]> {
 }
 
 Deno.serve(async (req) => {
+  startedAt = Date.now();
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (!GEMINI_KEY) return json({ error: "Secret GEMINI_API_KEY manquant" }, 500);
 
